@@ -149,5 +149,14 @@ rsync -a \
     ./slackbackup export digest --archive-root "$ARCHIVE_ROOT" --jobs "$REPO_ROOT/jobs/*.json"
     echo "----- job digests exited $? -----"
 
+    # Thin ~/slack-exports to the newest digest per (prefix, report month)
+    # plus the last 14 days (sat-3to). Non-fatal: a prune failure must not
+    # fail the run, and it never touches ~/slack-backups. --include-files is
+    # deliberately NOT passed: dated -files-{as_of} snapshots are removed
+    # only by an operator's explicit `export prune --apply --include-files`,
+    # because the cumulative files sidecar cannot be regenerated.
+    ./slackbackup export prune --apply
+    echo "----- export prune exited $? -----"
+
     echo "===== $(date -u +%Y-%m-%dT%H:%M:%SZ) nightly backup+digest finished ====="
 } >> "$LOG_FILE" 2>&1

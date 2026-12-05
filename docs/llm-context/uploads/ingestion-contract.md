@@ -95,6 +95,10 @@ Interpret file fields as follows:
 
 To connect a file to its source message, match the file's `message_ts` to the digest message's `ts` within the same workspace and channel — both are Slack's native `seconds.microseconds` timestamp string; no format conversion is needed.
 
+### File naming and monthly digests
+
+A digest upload set holds about one digest per report month per job, named `{prefix}-digest-{month}.{as_of}.json` (`{month}` is the report month `YYYY-MM`, `{as_of}` the run date the file was built). Each run rebuilds only the current and the most recent whole months, so an older month's file is final and its `{as_of}` can be well after that month ended; the month's own `export_scope.month` and coverage, not the `{as_of}`, say what period it covers. If more than one file exists for the same prefix and month, the one with the newest `{as_of}` supersedes the others. A job that is not split by month is one `{prefix}-digest-{as_of}.json` (newest wins). The profile roster and the sidecar have fixed names, `{prefix}-users.json` and `{prefix}-files.json`; a `{prefix}-files.prev.json` is a backup of the sidecar's prior state, not a separate data set - ignore it if present.
+
 ### Sidecar asymmetry — cumulative, not run-matched, and no longer a full mirror
 
 The `slack-llm-files-v2` sidecar is **cumulative across runs, not window-relative** to the accompanying digest. Each run merges into whatever already sits at the sidecar's path; entries from channels outside the current digest's window are deliberately retained rather than pruned. Since v2, the sidecar also **deliberately omits routine unsupported-media records** — a `no_blob`/`unsupported_type` file reference whose type is ordinary image/video/audio (JPG/PNG/GIF/HEIC/MP4/MOV, and similar) never gets a sidecar record at all, because there is nothing exceptional to record. This produces a precise, not loose, rule for what counts as a gap:

@@ -11,7 +11,7 @@ modifies the archive or makes a Slack API call; all three are implemented in
 | `export monthly` | §Monthly Export | One channel, bounded date range, sealed/idempotent per-month files |
 | `export digest` | §Digest Export | Many workspaces, trailing 180 days by default (or a different N), one merged chronological document |
 | `export users` | §User Profiles Export | Full per-workspace user roster, not just digest posters |
-| `export prune` | §Snapshot Retention | Thins `~/slack-exports` snapshots: daily (7 d), weekly (to 35 d), monthly (all older) |
+| `export prune` | §Snapshot Retention | Thins `~/slack-exports` to the newest digest per (prefix, report month) plus the last 14 days; clears dated users/files snapshots superseded by the fixed names |
 
 A digest run driven by a report job (`--jobs`) can additionally emit two companion documents
 alongside its digest: a user roster (`users_out`) and the **`files_out` sidecar** that, since
@@ -274,7 +274,8 @@ small per-channel-month files, this is one document, one read.
 
 `--days` defaults to 180 (the trailing 180 days ending at `--as-of`). Pass `--days N` to scope it
 to a different trailing window, or set a job's own `"days": null` to span everything ever archived
-instead.
+instead. `--months N` (job: `"months": N`) is the whole-month alternative, mutually exclusive with
+`--days`; `--all-months` overrides both - see §Monthly digest splitting.
 
 Best-effort across channels: a channel with no local archive is recorded with
 `status: "missing_archive"` in the `channels` array rather than aborting the run — one
@@ -832,10 +833,11 @@ unsupported type) can specify:
 | `channels_file` | `channels.json` to select from | `--channels-file` |
 | `workspaces` | Explicit workspace list (used as the selector) | `--workspace` |
 | `channels` | Channel selector within those workspaces | `*` |
-| `days` | Trailing-day window (`null` = no lower bound / all history) | `--days` |
-| `out` | Output path; supports an `{as_of}` template placeholder | — (required) |
-| `users_out` | Companion user-profiles JSON path (also `{as_of}`-templated) | none — no roster written |
-| `files_out` | Companion `files_out` sidecar path (also `{as_of}`-templated; see §`files_out` sidecar) - cumulative, merged with whatever already sits at that path | none — no sidecar written, and each channel file's `content` simply never leaves the process |
+| `days` | Trailing-day window (`null` = no lower bound / all history). Mutually exclusive with `months` | `--days` (180 if neither `--days` nor `--months`) |
+| `months` | Whole-month window: the current calendar month plus the previous N-1 whole months, so the oldest emitted month is never partial (see §Monthly digest splitting). Positive integer; `load_job` rejects it together with a non-null `days` | `--months` |
+| `out` | Output path; placeholders `{as_of}` and (with `split_by_month`) `{month}`; any other `{name}` is rejected by `load_job`. Recommended: `<dir>/<prefix>-digest-{month}.{as_of}.json` | — (required) |
+| `users_out` | Companion user-profiles JSON path; only `{as_of}` is allowed (`{month}` or any other placeholder is rejected by `load_job` - it used to be written literally). Recommended: fixed `<dir>/<prefix>-users.json`, overwritten each run | none — no roster written |
+| `files_out` | Companion `files_out` sidecar path; only `{as_of}` is allowed. Recommended: fixed `<dir>/<prefix>-files.json` - cumulative, merged with whatever already sits at that path; the previous copy is saved as `<prefix>-files.prev.json` before each overwrite (see §`files_out` sidecar) | none — no sidecar written, and each channel file's `content` simply never leaves the process |
 | `leadership_handler` | Handler name for tagging/leadership (see §Pluggable leadership handlers) | `none` (opt-in per job) |
 | `split_by_month` | Write one digest document per calendar month instead of one merged document (see §Monthly digest splitting) | `false` |
 | `spill_dir` | Directory for the month-sharded spill (see §Scalability — month-sharded spill); only applies when `split_by_month` is set | `--spill-dir`, else a fresh temporary directory removed on success |
@@ -843,15 +845,19 @@ unsupported type) can specify:
 
 Path handling: `expand_job_path` does `~`/`$VAR` expansion on any path read from a job file, and
 `resolve_job_out` applies `{as_of}` (and, when splitting by month, `{month}`) templating before
-that expansion. When `users_out` is set, the companion roster is written from **one shared**
+that expansion. Every output (digests, roster, sidecar) is written atomically (temp file in the same
+directory, then rename), so a crash never leaves a truncated file for a reader or for `export prune`. When `users_out` is set, the companion roster is written from **one shared**
 `build_user_profiles` call also used to build the digest, avoiding a second `list_users` round
 trip per workspace. Similarly, when `files_out` is set, `_run_job` passes a `files_out_sink` list into
 the same `build_digest`/`build_monthly_digests` call that builds the digest - the sidecar's raw
 per-file entries (content included) are collected from the gather phase already running, not from
-a second pass over every channel's archive. `export._write_files_out` then reads whatever
+a second pass over every channel's archive. `export._write_files_out` (non-split) or `write_monthly_digests` (split) then reads whatever
 `files_out` document already exists at that path (if any), merges via `merge_files_out`, and
-rewrites it - a corrupt or unreadable previous sidecar is treated as absent rather than aborting
-the job. All job-file parsing lives in Python, not bash/jq. The nightly script
+rewrites it through `export_logic.write_files_sidecar` - a corrupt or unreadable previous sidecar is
+treated as absent rather than aborting the job. Because the sidecar is cumulative and cannot be
+rebuilt from the archive, `write_files_sidecar` first copies a readable existing sidecar to
+`<name>.prev.json` (a corrupt current file never overwrites a good `.prev`); `export prune` never
+touches either. All job-file parsing lives in Python, not bash/jq. The nightly script
 (`scripts/nightly-backup-digest.sh`) runs **only** the job path — `export digest --archive-root
 "$ARCHIVE_ROOT" --jobs "$REPO_ROOT/jobs/*.json"`. The blanket (non-`--jobs`) digest and `export
 users` runs it used to do first were dropped: every real recipient is now described by a job file,
@@ -875,6 +881,26 @@ double-counted in that later month's activity totals. `leadership` is identical 
 month's file (it reflects current roster roles, not per-period activity), and channel-level
 `files[]`/Canvases are attached to every month a channel appears in rather than being split by a
 file's own upload date, since files aren't message-anchored the way threads are.
+
+**Whole-month window (`months` / `--months N`, sat-3to).** The nightly run rebuilds only the
+months inside the window: the current calendar month plus the previous N-1 whole months
+(`months_window_days` turns this into the equivalent trailing-`days` value - from the 1st of the
+oldest month through `as_of` - so there is one window mechanism, `trailing_days_range`). The oldest
+emitted month is therefore always complete; a partial oldest month would be written under a newer
+`as_of` and become that month's newest file, replacing the complete one. This assumes a free-plan
+workspace (~90 days of Slack history): months older than the window are final once archived, so
+their last complete file stays untouched in the exports folder. `months` and `days` are mutually
+exclusive (`load_job` rejects both set; the CLI rejects `--days` with `--months`). `export digest
+--all-months` ignores whatever window the CLI or a job sets and rebuilds every archived month
+(`resolve_window_days(all_months=True)` -> unbounded) - for a paid workspace with longer history,
+or after a digest schema change. A `--jobs` run applies it to every matched job; select the job
+with a narrower `--jobs` glob.
+
+**Naming (sat-3to).** One digest per report month per job: `{prefix}-digest-{month}.{as_of}.json`.
+Each run writes a new `{as_of}`; `export prune` keeps the newest per month plus the last 14 days.
+`users_out`/`files_out` use fixed names (`{prefix}-users.json`, `{prefix}-files.json`, plus
+`{prefix}-files.prev.json`). A job that is not split (e.g. `f3-dm-digest`) keeps a dated
+`{prefix}-digest-{as_of}.json`, retained as newest-plus-14-days.
 
 CLI: `export digest --split-by-month` (direct path) or a job's `"split_by_month": true` (jobs
 path). Either way, `out` **must** contain a literal `{month}` placeholder — `load_job` (jobs path)
@@ -988,20 +1014,27 @@ already uses `split_by_month`.
 
 ## Snapshot Retention (`export prune`)
 
-Each nightly run writes a new snapshot of the same report, so `~/slack-exports` accumulates
-near-duplicates. `slackbackup export prune` (dry run by default, `--apply` to delete) thins them.
-Logic is in `src/slackbackup/prune_logic.py`; tracked as sat-v4t.
+`~/slack-exports` is the upload set for an LLM (ChatGPT project / NotebookLM), so it should hold about
+one digest per report month per job. `slackbackup export prune` (dry run by default, `--apply` to
+delete) enforces that; the nightly script runs `export prune --apply` after the digest step
+(non-fatal, exit code logged). Logic is in `src/slackbackup/prune_logic.py`; tracked as sat-3to
+(replacing sat-v4t's daily/weekly/monthly tiers). It never touches `~/slack-backups`.
 
-- **Group** = (prefix, kind, report month); one run emits several report months, so these never
-  supersede each other. Both digest naming schemes (`{prefix}-digest-{as_of}-{month}` and
-  `{prefix}-digest-{month}.{as_of}`) and `{prefix}-{digest|users}-{as_of}` are recognised.
-- **Tiers**, each computed independently from the full file list; a file is deleted only if no
-  tier keeps it: *daily* = as_of ≤ 7 days old; *weekly* = latest per ISO week, as_of ≤ 35 days old;
-  *monthly* = one per as_of calendar month at any age — the earliest when the month is after the
-  report month, otherwise the latest (reported as `partial`). The weekly tier only adds to the keep
-  set, so it cannot drop a monthly keeper.
-- **Safety**: keepers must parse as a JSON object; an invalid file is never deleted; a month with
-  no valid snapshot is a `GAP` (nothing in it is deleted, exit code 1). Re-running is a no-op.
-- **Scope**: `-files-` sidecars are cumulative and not regenerable (docs/OPERATIONS.md), so they
-  are skipped unless `--include-files` (the latest is then always kept). `llm-context/`, `{month}`
-  placeholder files and any unrecognised name are never touched.
+- **Digests**: group = (prefix, report month); a non-split dated digest such as
+  `f3-dm-digest-{as_of}` is a group with no month. Keep the newest *valid* snapshot plus every
+  snapshot with as_of within 14 days of today; delete the rest. Both digest naming schemes
+  (`{prefix}-digest-{as_of}-{month}` and `{prefix}-digest-{month}.{as_of}`) are grouped together, so
+  pruning is safe mid-migration.
+- **Users**: dated `{prefix}-users-{as_of}.json` snapshots are deleted once the fixed
+  `{prefix}-users.json` exists and parses; until then they are kept.
+- **Files**: the fixed `{prefix}-files.json` sidecar and its `.prev.json` are never deleted (cumulative,
+  not regenerable - docs/OPERATIONS.md). Old dated `{prefix}-files-{as_of}.json` snapshots are deleted
+  only with `--include-files`, and only when the fixed sidecar exists and parses. The nightly run
+  does not pass `--include-files`; that cleanup is an operator action.
+- **Safety**: keepers must parse as a JSON object; an invalid file is never deleted (including
+  superseded ones); a group with no valid snapshot is a `GAP` (nothing in it deleted, exit code 1).
+  Re-running is a no-op. `llm-context/`, placeholder-named files such as `{month}` and any
+  unrecognised name are never touched.
+- **One-time migration**: `scripts/migrate-export-names.py` renames the old
+  `{as_of}-{month}` digests and the newest users/files snapshots to the new names (see
+  docs/OPERATIONS.md §Pruning old export snapshots).

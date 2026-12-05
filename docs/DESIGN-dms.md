@@ -96,8 +96,8 @@ other real job file) automatically — no separate digest invocation needed.
   "workspaces": ["*"],
   "days": null,
   "out": "~/slack-exports/f3-dm-digest-{as_of}.json",
-  "users_out": "~/slack-exports/f3-dm-users-{as_of}.json",
-  "files_out": "~/slack-exports/f3-dm-files-{as_of}.json",
+  "users_out": "~/slack-exports/f3-dm-users.json",
+  "files_out": "~/slack-exports/f3-dm-files.json",
   "leadership_handler": "none"
 }
 ```
