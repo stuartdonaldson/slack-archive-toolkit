@@ -150,6 +150,28 @@ The script deliberately does **not** `set -e`: a single workspace or channel fai
 keep-alive itself — must not stop the rest of the run. Each step's exit code is echoed into the
 log (`----- <step> exited N -----`) rather than acted on.
 
+### Thread re-scan schedule and one-time backfill (sat-ax0)
+
+`resume` also re-reads threads so late replies to old threads are captured (see
+`docs/DESIGN.md` §Thread re-scan on resume). `backup run --thread-scan recent` (default) re-reads
+threads with a reply in the last 90 days (`slackdump.STALE_THREAD_WINDOW`); `--thread-scan full`
+re-reads every known thread. `scripts/nightly-backup-digest.sh` runs on Wed and Sat and picks
+`full` when it is a Saturday with day-of-month <= 7 (the first Saturday of the month), `recent`
+otherwise. A full sweep of a channel with ~80 threads takes ~70s; `RESUME_TIMEOUT_SECONDS`
+(1 hour) is ample.
+
+**One-time backfill (operator-run)** for archives created before this change, which are missing
+~9% of replies on busy channels:
+
+```bash
+./slackbackup backup run channels.json ~/slack-backups --thread-scan full
+./slackbackup backup run dms.json ~/slack-backups --thread-scan full
+./slackbackup export digest --archive-root ~/slack-backups --jobs "jobs/*.json"   # regenerate digests
+```
+
+`--thread-scan full` bypasses the tiered cadence filter (below), so every tracked channel is
+resumed in that run, including dormant ones.
+
 ### Nightly channel registration (all workspaces, every night)
 
 Step 3 exists because a newly-created public channel is otherwise invisible to the backup until a

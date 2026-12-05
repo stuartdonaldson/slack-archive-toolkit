@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import backup_logic, channel_logic
+from . import backup_logic, channel_logic, slackdump
 
 
 def register(groups: argparse._SubParsersAction) -> None:
@@ -54,6 +54,16 @@ def register(groups: argparse._SubParsersAction) -> None:
         dest="channel_selector",
         help="comma-separated channel-name glob(s) to back up (e.g. '1st-f,mumble*')",
     )
+    p_run.add_argument(
+        "--thread-scan",
+        choices=slackdump.THREAD_SCAN_MODES,
+        default=slackdump.THREAD_SCAN_RECENT,
+        help=(
+            "thread re-scan on resume: 'recent' (default) re-reads threads with a reply in the "
+            f"last {slackdump.STALE_THREAD_WINDOW}; 'full' re-reads every known thread "
+            "(periodic sweep / one-time backfill of late replies)"
+        ),
+    )
     p_run.set_defaults(handler=_run)
 
     p_list = sub.add_parser(
@@ -100,6 +110,7 @@ def _run(args: argparse.Namespace) -> int:
             args.full,
             workspace_selector=args.workspace_selector,
             channel_selector=args.channel_selector,
+            thread_scan=args.thread_scan,
         )
     except channel_logic.ChannelError as exc:
         print(f"backup run: {exc}", file=sys.stderr)

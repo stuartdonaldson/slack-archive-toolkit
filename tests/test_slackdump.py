@@ -329,3 +329,36 @@ def test_convert_export_failure_raises(monkeypatch, tmp_path):
         assert False, "expected SlackdumpError"
     except slackdump.SlackdumpError as exc:
         assert "boom" in str(exc)
+def _capture_resume_argv(monkeypatch, tmp_path, **kwargs):
+    captured = {}
+
+    def _run(args, timeout=None):
+        captured["args"] = args
+        return _fake_completed("")
+
+    monkeypatch.setattr(slackdump, "_run", _run)
+    slackdump.resume(tmp_path, **kwargs)
+    return captured["args"]
+
+
+def test_resume_default_is_recent_thread_scan(monkeypatch, tmp_path):
+    assert _capture_resume_argv(monkeypatch, tmp_path) == [
+        "resume", "-channel-users", "-threads", "-skip-stale-threads", "p90d", str(tmp_path),
+    ]
+
+
+def test_resume_full_thread_scan_has_no_stale_filter(monkeypatch, tmp_path):
+    argv = _capture_resume_argv(monkeypatch, tmp_path, thread_scan="full")
+    assert argv == ["resume", "-channel-users", "-threads", str(tmp_path)]
+
+
+def test_resume_never_passes_dedupe(monkeypatch, tmp_path):
+    for mode in slackdump.THREAD_SCAN_MODES:
+        assert "-dedupe" not in _capture_resume_argv(monkeypatch, tmp_path, thread_scan=mode)
+
+
+def test_resume_rejects_unknown_thread_scan(monkeypatch, tmp_path):
+    import pytest
+
+    with pytest.raises(ValueError):
+        _capture_resume_argv(monkeypatch, tmp_path, thread_scan="bogus")

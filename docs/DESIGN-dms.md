@@ -78,7 +78,7 @@ name embeds one user id; a group entry's name embeds every participant's usernam
 
 ```
 ./slackbackup dm register-matching 'f3*' --dms-file dms.json
-./slackbackup backup run dms.json ~/slack-backups              # same backup_logic.run()
+./slackbackup backup run dms.json ~/slack-backups              # same backup_logic.run(); the nightly script passes the same --thread-scan mode as for channels.json (resume re-reads threads, sat-ax0)
 ./slackbackup export digest --channels-file dms.json --workspace '*' --out f3-dm-digest.json
 ```
 

@@ -59,6 +59,15 @@ file/canvas harvesting) for how this project uses these facts.
   deduplicated message count even against an *undeduped* archive (verified same date) —
   the accumulation is a disk-bloat/archive-size problem, not a digest-correctness one,
   but still worth cleaning up since it grows unbounded for actively-posting channels.
+- **Late thread replies need `resume -threads`** (probed 2026-12-05, sat-ax0, on a copy of
+  f3seattle/2nd-f). Plain `resume` only re-reads the `-lookback` window (default `p1w`), so
+  non-broadcast replies posted to a thread whose parent is older than that are never fetched
+  (32 of 375 replies were missing on 2nd-f). `-threads` re-reads **all** known threads in the
+  DB regardless of `-lookback` (adding `-lookback p8w` changed nothing). `-skip-stale-threads
+  <ISO-8601 duration>` (e.g. `p90d`) filters threads by their latest-reply age before any API
+  call: on 2nd-f, full `-threads` = 79 threads / 72s, `p90d` = 28 threads / 42s, no 429s. The
+  filter only misses replies on threads already quiet for longer than the window, hence the
+  periodic full sweep. Always keep `-channel-users`; still never `-dedupe`.
 - `archive`/`resume` exit **0** and write a 0-message archive for a not-found or
   inaccessible channel ID — there is no non-zero exit code to detect a bad channel ID.
   Don't rely on exit code alone to validate `channels.json` entries.
