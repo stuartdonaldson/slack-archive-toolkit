@@ -1,11 +1,8 @@
-"""Tests for prune_logic (tiered retention of ~/slack-exports snapshots) and
-the `export prune` CLI handler. Retention rules: sat-v4t AC rev 2.
+"""Tests for prune_logic (newest-per-report-month retention of ~/slack-exports
+snapshots, sat-3to) and the `export prune` CLI handler.
 
-today is pinned to 2026-11-20 unless a test says otherwise:
-  daily  = as_of <= 7 days old   (>= 2026-11-13)
-  weekly = as_of <= 35 days old  (>= 2026-10-16), latest per ISO week
-  monthly = every as_of month, whatever its age
-A file survives if ANY tier keeps it.
+today is pinned to 2026-11-20 unless a test says otherwise; the recent
+window is as_of >= 2026-11-06 (14 days).
 """
 import argparse
 from datetime import date
@@ -60,76 +57,75 @@ def test_parse_unrecognised_names_return_none():
         assert prune_logic.parse_name(name) is None
 
 
-# ---- tiers ----------------------------------------------------------------
+# ---- digest retention: newest valid + anything within 14 days ---------------
 
-def test_daily_tier_keeps_every_snapshot_in_last_7_days(tmp_path):
-    for d in ("2026-11-13", "2026-11-14", "2026-11-15", "2026-11-19"):
-        _digest(tmp_path, d)
-    plan = _plan(tmp_path)
-    assert plan.delete == []
-
-
-def test_weekly_tier_keeps_latest_per_iso_week(tmp_path):
-    # Mon 2026-10-19 week: 10-20,10-22 ; Mon 10-26 week: 10-27,10-28 ; all 15-32 days old.
-    for d in ("2026-10-20", "2026-10-22", "2026-10-27", "2026-10-28"):
-        _digest(tmp_path, d)
-    plan = _plan(tmp_path)
-    kept = {p.name for p in plan.keep}
-    assert "f3-dev-digest-2026-10-22-2026-05.json" in kept
-    assert "f3-dev-digest-2026-10-28-2026-05.json" in kept
-    assert "f3-dev-digest-2026-10-20-2026-05.json" in kept  # Oct monthly keeper (earliest in Oct)
-    assert _names(plan.delete) == ["f3-dev-digest-2026-10-27-2026-05.json"]
-
-
-def test_monthly_keeper_survives_weekly_pruning(tmp_path):
-    # Nov 2,3,5 share one ISO week; weekly keeper is 11-05 but the Nov
-    # monthly keeper (earliest, 11-02) must also survive; only 11-03 goes.
-    # Oct 30/31 share the previous ISO week: weekly=10-31, monthly(Oct)=10-30.
-    for d in ("2026-10-30", "2026-10-31", "2026-11-02", "2026-11-03", "2026-11-05"):
-        _digest(tmp_path, d)
-    plan = _plan(tmp_path)
-    assert _names(plan.delete) == ["f3-dev-digest-2026-11-03-2026-05.json"]
-
-
-def test_old_months_keep_only_earliest_snapshot_of_each_as_of_month(tmp_path):
-    for d in ("2026-08-17", "2026-08-18", "2026-08-19", "2026-09-03", "2026-09-04"):
+def test_keeps_newest_and_everything_within_14_days(tmp_path):
+    # TODAY 2026-11-20: cutoff is as_of >= 2026-11-06.
+    for d in ("2026-10-01", "2026-10-30", "2026-11-05", "2026-11-06", "2026-11-12", "2026-11-19"):
         _digest(tmp_path, d)
     plan = _plan(tmp_path)
     assert _names(plan.delete) == [
-        "f3-dev-digest-2026-08-18-2026-05.json",
-        "f3-dev-digest-2026-08-19-2026-05.json",
-        "f3-dev-digest-2026-09-04-2026-05.json",
+        "f3-dev-digest-2026-10-01-2026-05.json",
+        "f3-dev-digest-2026-10-30-2026-05.json",
+        "f3-dev-digest-2026-11-05-2026-05.json",
     ]
-    assert plan.partial == []
 
 
-def test_as_of_month_equal_to_report_month_is_partial_keeps_latest(tmp_path):
-    _digest(tmp_path, "2026-08-10", month="2026-08")
-    _digest(tmp_path, "2026-08-20", month="2026-08")
+def test_old_report_month_keeps_only_its_newest(tmp_path):
+    for d in ("2026-08-17", "2026-08-18", "2026-08-19"):
+        _digest(tmp_path, d)
     plan = _plan(tmp_path)
-    assert _names(plan.delete) == ["f3-dev-digest-2026-08-10-2026-08.json"]
-    assert len(plan.partial) == 1 and "2026-08" in plan.partial[0]
+    assert _names(plan.delete) == ["f3-dev-digest-2026-08-17-2026-05.json", "f3-dev-digest-2026-08-18-2026-05.json"]
+    assert plan.keep[tmp_path / "f3-dev-digest-2026-08-19-2026-05.json"] == ["newest"]
+
+
+def test_old_and_new_digest_names_group_together(tmp_path):
+    (tmp_path / "f3-dev-digest-2026-08-17-2026-05.json").write_text("{}")
+    (tmp_path / "f3-dev-digest-2026-05.2026-08-19.json").write_text("{}")
+    assert _names(_plan(tmp_path).delete) == ["f3-dev-digest-2026-08-17-2026-05.json"]
 
 
 def test_groups_are_independent_by_prefix_kind_and_report_month(tmp_path):
-    # Same as_of date, different report months / prefixes / kinds: none supersede each other.
     for m in ("2026-05", "2026-06", "2026-07"):
         _digest(tmp_path, "2026-08-17", month=m)
     _digest(tmp_path, "2026-08-17", prefix="f3-plateau")
-    (tmp_path / "f3-dev-users-2026-08-17.json").write_text("{}")
     assert _plan(tmp_path).delete == []
 
 
-def test_dm_digest_without_report_month_uses_earliest_per_as_of_month(tmp_path):
-    for d in ("2026-09-05", "2026-09-09", "2026-09-11"):
+def test_dm_digest_without_report_month_keeps_newest_plus_recent(tmp_path):
+    for d in ("2026-09-05", "2026-09-09", "2026-11-10", "2026-11-19"):
         (tmp_path / f"f3-dm-digest-{d}.json").write_text("{}")
-    assert _names(_plan(tmp_path).delete) == ["f3-dm-digest-2026-09-09.json", "f3-dm-digest-2026-09-11.json"]
+    assert _names(_plan(tmp_path).delete) == ["f3-dm-digest-2026-09-05.json", "f3-dm-digest-2026-09-09.json"]
+
+
+# ---- users: fixed file supersedes dated snapshots -----------------------------
+
+def test_dated_users_deleted_once_fixed_users_exists(tmp_path):
+    (tmp_path / "f3-dev-users.json").write_text("{}")
+    for d in ("2026-08-17", "2026-11-19"):
+        (tmp_path / f"f3-dev-users-{d}.json").write_text("{}")
+    plan = _plan(tmp_path)
+    assert _names(plan.delete) == ["f3-dev-users-2026-08-17.json", "f3-dev-users-2026-11-19.json"]
+    assert tmp_path / "f3-dev-users.json" in plan.skipped
+
+
+def test_dated_users_kept_without_fixed_users_or_with_unreadable_one(tmp_path):
+    (tmp_path / "f3-dev-users-2026-08-17.json").write_text("{}")
+    assert _plan(tmp_path).delete == []
+    (tmp_path / "f3-dev-users.json").write_text("")
+    assert _plan(tmp_path).delete == []
+
+
+def test_fixed_users_of_another_prefix_does_not_unlock_deletion(tmp_path):
+    (tmp_path / "f3-plateau-users.json").write_text("{}")
+    (tmp_path / "f3-dev-users-2026-08-17.json").write_text("{}")
+    assert _plan(tmp_path).delete == []
 
 
 # ---- idempotence / safety ---------------------------------------------------
 
 def test_apply_then_replan_is_noop(tmp_path):
-    for d in ("2026-08-17", "2026-08-18", "2026-10-30", "2026-10-31", "2026-11-02", "2026-11-03", "2026-11-05"):
+    for d in ("2026-08-17", "2026-08-18", "2026-10-30", "2026-10-31", "2026-11-02", "2026-11-19"):
         _digest(tmp_path, d)
     plan = _plan(tmp_path)
     assert plan.delete
@@ -137,28 +133,13 @@ def test_apply_then_replan_is_noop(tmp_path):
     assert _plan(tmp_path).delete == []
 
 
-def test_idempotent_across_month_rollover(tmp_path):
-    for d in ("2026-10-02", "2026-10-03", "2026-10-30", "2026-11-01"):
-        _digest(tmp_path, d)
-    prune_logic.apply_plan(_plan(tmp_path, today=date(2026, 11, 20)))
-    first = _names(tmp_path.iterdir())
-    prune_logic.apply_plan(_plan(tmp_path, today=date(2026, 12, 2)))
-    prune_logic.apply_plan(_plan(tmp_path, today=date(2026, 12, 2)))
-    # Oct keeper (10-02) and Nov keeper (11-01) survive the rollover.
-    assert "f3-dev-digest-2026-10-02-2026-05.json" in _names(tmp_path.iterdir())
-    assert "f3-dev-digest-2026-11-01-2026-05.json" in _names(tmp_path.iterdir())
-    assert set(_names(tmp_path.iterdir())) <= set(first)
-
-
-def test_zero_byte_keeper_candidate_is_skipped_and_never_deleted(tmp_path):
-    bad = _digest(tmp_path, "2026-08-17", content="")
-    _digest(tmp_path, "2026-08-18")
-    _digest(tmp_path, "2026-08-19")
+def test_zero_byte_newest_is_never_deleted_and_next_valid_is_kept(tmp_path):
+    _digest(tmp_path, "2026-08-17")
+    bad = _digest(tmp_path, "2026-08-19", content="")
     plan = _plan(tmp_path)
-    assert bad not in plan.delete
-    assert bad in plan.invalid
-    assert "f3-dev-digest-2026-08-18-2026-05.json" in {p.name for p in plan.keep}
-    assert _names(plan.delete) == ["f3-dev-digest-2026-08-19-2026-05.json"]
+    assert bad not in plan.delete and bad in plan.invalid
+    assert "f3-dev-digest-2026-08-17-2026-05.json" in {p.name for p in plan.keep}
+    assert plan.delete == []
 
 
 def test_non_object_json_is_invalid(tmp_path):
@@ -166,6 +147,7 @@ def test_non_object_json_is_invalid(tmp_path):
     _digest(tmp_path, "2026-08-18")
     plan = _plan(tmp_path)
     assert _names(plan.invalid) == ["f3-dev-digest-2026-08-17-2026-05.json"]
+    assert plan.delete == []
 
 
 def test_month_with_no_valid_snapshot_is_a_gap_and_nothing_in_it_is_deleted(tmp_path):
@@ -173,15 +155,7 @@ def test_month_with_no_valid_snapshot_is_a_gap_and_nothing_in_it_is_deleted(tmp_
     _digest(tmp_path, "2026-08-18", content="{bad")
     plan = _plan(tmp_path)
     assert plan.delete == []
-    assert len(plan.gaps) == 1 and "2026-08" in plan.gaps[0]
-
-
-def test_keeper_deleted_by_hand_falls_back_to_next_best(tmp_path):
-    for d in ("2026-08-17", "2026-08-18", "2026-08-19"):
-        _digest(tmp_path, d)
-    (tmp_path / "f3-dev-digest-2026-08-17-2026-05.json").unlink()
-    plan = _plan(tmp_path)
-    assert _names(plan.delete) == ["f3-dev-digest-2026-08-19-2026-05.json"]
+    assert len(plan.gaps) == 1 and "2026-05" in plan.gaps[0]
 
 
 # ---- scope ------------------------------------------------------------------
@@ -189,25 +163,30 @@ def test_keeper_deleted_by_hand_falls_back_to_next_best(tmp_path):
 def test_files_sidecars_and_unrecognised_names_untouched_by_default(tmp_path):
     for d in ("2026-08-17", "2026-08-18"):
         (tmp_path / f"f3-dev-files-{d}.json").write_text("{}")
+    (tmp_path / "f3-dev-files.json").write_text("{}")
+    (tmp_path / "f3-dev-files.prev.json").write_text("{}")
     (tmp_path / "f3-pugetsound-users-{month}.json").write_text("{}")
     (tmp_path / "f3-dm-digest-f3nation-2026-09-05.json").write_text("{}")
     (tmp_path / "llm-context").mkdir()
     plan = _plan(tmp_path)
     assert plan.delete == []
     assert {p.name for p in plan.skipped} >= {
-        "f3-dev-files-2026-08-17.json", "f3-dev-files-2026-08-18.json",
-        "f3-pugetsound-users-{month}.json", "f3-dm-digest-f3nation-2026-09-05.json", "llm-context",
+        "f3-dev-files-2026-08-17.json", "f3-dev-files-2026-08-18.json", "f3-dev-files.json",
+        "f3-dev-files.prev.json", "f3-pugetsound-users-{month}.json",
+        "f3-dm-digest-f3nation-2026-09-05.json", "llm-context",
     }
 
 
-def test_include_files_prunes_sidecars_but_always_keeps_latest(tmp_path):
-    for d in ("2026-08-17", "2026-08-18", "2026-08-19"):
+def test_include_files_deletes_dated_snapshots_only_when_fixed_sidecar_parses(tmp_path):
+    for d in ("2026-08-17", "2026-08-18"):
         (tmp_path / f"f3-dev-files-{d}.json").write_text("{}")
+    assert _plan(tmp_path, include_files=True).delete == []   # no fixed sidecar: keep all
+    (tmp_path / "f3-dev-files.json").write_text("{trunc")
+    assert _plan(tmp_path, include_files=True).delete == []   # unparseable sidecar: keep all
+    (tmp_path / "f3-dev-files.json").write_text("{}")
     plan = _plan(tmp_path, include_files=True)
-    kept = {p.name for p in plan.keep}
-    assert "f3-dev-files-2026-08-17.json" in kept   # monthly keeper
-    assert "f3-dev-files-2026-08-19.json" in kept   # cumulative sidecar: latest always survives
-    assert _names(plan.delete) == ["f3-dev-files-2026-08-18.json"]
+    assert _names(plan.delete) == ["f3-dev-files-2026-08-17.json", "f3-dev-files-2026-08-18.json"]
+    assert not any(p.name.startswith("f3-dev-files.") for p in plan.delete)
 
 
 # ---- CLI handler --------------------------------------------------------------
@@ -230,7 +209,7 @@ def test_cli_apply_deletes_and_exits_zero(tmp_path):
     for d in ("2026-08-17", "2026-08-18"):
         _digest(tmp_path, d)
     assert export._prune(_args(tmp_path, apply=True)) == 0
-    assert _names(tmp_path.iterdir()) == ["f3-dev-digest-2026-08-17-2026-05.json"]
+    assert _names(tmp_path.iterdir()) == ["f3-dev-digest-2026-08-18-2026-05.json"]
 
 
 def test_cli_exits_nonzero_on_monthly_gap_and_does_not_delete(tmp_path):

@@ -427,7 +427,75 @@ def load_job(job_file: Path) -> dict:
         raise ValueError(f"{job_file}: 'workspaces' must be a list of workspace names, got {workspaces!r}")
     if job.get("split_by_month") and "{month}" not in job.get("out", ""):
         raise ValueError(f"{job_file}: 'split_by_month' is set but 'out' has no {{month}} placeholder")
+    months = job.get("months")
+    if months is not None:
+        if isinstance(months, bool) or not isinstance(months, int) or months < 1:
+            raise ValueError(f"{job_file}: 'months' must be a positive integer, got {months!r}")
+        if job.get("days") is not None:
+            raise ValueError(f"{job_file}: 'months' and 'days' are mutually exclusive (set 'days' to null or drop it)")
+    # users_out/files_out are one file per job (latest/cumulative), so they
+    # take no {month}; a {month} there used to be written literally (sat-3to).
+    for key, allowed in (("out", {"as_of", "month"}), ("users_out", {"as_of"}), ("files_out", {"as_of"})):
+        unknown = set(re.findall(r"\{([^{}]*)\}", job.get(key, ""))) - allowed
+        if unknown:
+            names = ", ".join("{%s}" % n for n in sorted(unknown))
+            ok = ", ".join("{%s}" % n for n in sorted(allowed))
+            raise ValueError(f"{job_file}: '{key}' has unsupported placeholder(s) {names}; only {ok} allowed")
     return job
+
+
+def months_window_days(months: int, as_of: str) -> int:
+    """The trailing-days equivalent of "the current calendar month plus the
+    previous months-1 whole months" ending at `as_of`: from the 1st of the
+    oldest month through as_of, inclusive. The oldest month is therefore
+    never partial, so a rebuilt file for it is complete and safe to let
+    replace the previous one (sat-3to)."""
+    end = date.fromisoformat(as_of)
+    index = end.year * 12 + (end.month - 1) - (months - 1)
+    start = date(index // 12, index % 12 + 1, 1)
+    return (end - start).days + 1
+
+
+def resolve_window_days(
+    as_of: str, days: int | None, months: int | None = None, all_months: bool = False,
+) -> int | None:
+    """Single place that turns the window options into the `days` value the
+    digest builders take. all_months (manual rebuild-everything override)
+    wins and means unbounded; else months becomes whole-month days; else
+    `days` as given."""
+    if all_months:
+        return None
+    if months is not None:
+        return months_window_days(months, as_of)
+    return days
+
+
+def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
+    """Writes via a sibling temp file + rename so a crash or concurrent
+    reader never sees a half-written export."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding=encoding)
+    os.replace(tmp, path)
+
+
+def write_files_sidecar(path: Path, doc: dict) -> Path | None:
+    """Writes the cumulative files_out sidecar atomically. A readable
+    existing sidecar is first copied to `<stem>.prev.json` - the sidecar
+    cannot be rebuilt from the archive, so one generation of backup is kept
+    (an unreadable existing file is not copied over a good .prev). Returns
+    the .prev path when one was written."""
+    prev = None
+    if path.exists():
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            pass
+        else:
+            prev = path.with_name(f"{path.stem}.prev{path.suffix}")
+            atomic_write_text(prev, path.read_text(encoding="utf-8"))
+    atomic_write_text(path, json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+    return prev
 
 
 def expand_job_path(value: str) -> Path:
@@ -2393,10 +2461,7 @@ def write_monthly_digests(
                     )
             generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             doc = merge_files_out(_iter_ndjson(_spill_files_path(spill_dir)), previous_sidecar, generated_at)
-            files_out_path.parent.mkdir(parents=True, exist_ok=True)
-            files_out_path.write_text(
-                json.dumps(doc, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
-            )
+            write_files_sidecar(files_out_path, doc)
             print(f"export digest: {len(doc['files'])} files -> {files_out_path}", file=sys.stderr)
 
         written: list[Path] = []
@@ -2407,8 +2472,7 @@ def write_monthly_digests(
                 workspace_glob, bot_ids_by_workspace, month=month,
             )
             out_path = resolve_job_out(out_template, as_of, month=month)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            atomic_write_text(out_path, json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
             ok = sum(1 for c in doc["channels"] if c["status"] == "ok")
             missing = sum(1 for c in doc["channels"] if c["status"] == "missing_archive")
             print(

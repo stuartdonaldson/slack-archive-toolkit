@@ -70,6 +70,8 @@ def register(groups: argparse._SubParsersAction) -> None:
             "  ./slackbackup export digest --archive-root ~/slack-backups --workspace 'f3*' --days 30\n"
             "  ./slackbackup export digest --archive-root ~/slack-backups --workspace 'f3*' \\\n"
             "      --split-by-month --out '~/slack-exports/f3-digest-{as_of}-{month}.json'\n"
+            "  ./slackbackup export digest --archive-root ~/slack-backups --workspace 'f3*' --months 4\n"
+            "  ./slackbackup export digest --jobs 'jobs/*.json' --all-months   # rebuild every month\n"
             "  ./slackbackup export digest --jobs 'jobs/*.json'\n"
             "Output: --out, defaulting to ~/slack-exports/f3-digest-<as-of>.json.\n"
             "With --split-by-month, one document per calendar month instead of one merged document -\n"
@@ -95,8 +97,20 @@ def register(groups: argparse._SubParsersAction) -> None:
         "--job entry defines its own workspaces",
     )
     p_digest.add_argument(
-        "--days", type=int, default=180,
-        help="only include the trailing N days ending at --as-of; defaults to 180 days",
+        "--days", type=int, default=None,
+        help="only include the trailing N days ending at --as-of; defaults to 180 days when "
+        "neither --days nor --months is given",
+    )
+    p_digest.add_argument(
+        "--months", type=int, default=None,
+        help="whole-month window: the current calendar month plus the previous N-1 whole months "
+        "(the oldest month is never partial). Mutually exclusive with --days; a job's own "
+        "'months'/'days' overrides it",
+    )
+    p_digest.add_argument(
+        "--all-months", action="store_true",
+        help="ignore any days/months window (CLI or job) and rebuild every archived month - for "
+        "paid-workspace exceptions or after a schema change",
     )
     p_digest.add_argument("--as-of", default=None, help="defaults to today (UTC)")
     p_digest.add_argument(
@@ -180,7 +194,7 @@ def register(groups: argparse._SubParsersAction) -> None:
     p_prune.add_argument("--exports-dir", default=str(DEFAULT_EXPORTS_DIR), help=f"defaults to {DEFAULT_EXPORTS_DIR}")
     p_prune.add_argument("--today", default=None, help="YYYY-MM-DD; defaults to today (for testing)")
     p_prune.add_argument("--apply", action="store_true", help="actually delete (default: dry run)")
-    p_prune.add_argument("--include-files", action="store_true", help="also prune -files- sidecars (latest always kept)")
+    p_prune.add_argument("--include-files", action="store_true", help="also delete old dated -files-{as_of} snapshots (only when the fixed -files.json sidecar exists and parses; the sidecar and its .prev are never touched)")
     p_prune.set_defaults(handler=_prune)
 
 
@@ -234,8 +248,7 @@ def _resolve_handler(name: str | None):
 
 
 def _write_digest(result: dict, out_path: Path, label: str) -> None:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    export_logic.atomic_write_text(out_path, json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     ok = sum(1 for c in result["channels"] if c["status"] == "ok")
     missing = sum(1 for c in result["channels"] if c["status"] == "missing_archive")
     print(
@@ -289,14 +302,28 @@ def _write_files_out(files_out_path: Path, entries: list[dict]) -> None:
 
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     doc = export_logic.merge_files_out(entries, previous_sidecar, generated_at)
-    files_out_path.parent.mkdir(parents=True, exist_ok=True)
-    files_out_path.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    export_logic.write_files_sidecar(files_out_path, doc)
     print(f"export digest: {len(doc['files'])} files -> {files_out_path}", file=sys.stderr)
 
 
 def _job_spill_dir(job: dict, args: argparse.Namespace) -> Path | None:
     raw = job.get("spill_dir", args.spill_dir)
     return Path(raw).expanduser() if raw else None
+
+
+def _job_window_days(job: dict, args: argparse.Namespace, as_of: str) -> int | None:
+    """A job's own months/days wins over the CLI's (its "days": null means
+    unbounded, as before); --all-months overrides both."""
+    if job.get("months") is not None:
+        return export_logic.resolve_window_days(as_of, None, job["months"], args.all_months)
+    if "days" in job:
+        return export_logic.resolve_window_days(as_of, job["days"], None, args.all_months)
+    return _cli_window_days(args, as_of)
+
+
+def _cli_window_days(args: argparse.Namespace, as_of: str) -> int | None:
+    days = args.days if args.days is not None or args.months is not None else 180
+    return export_logic.resolve_window_days(as_of, days, args.months, args.all_months)
 
 
 def _run_job(job_file: str, job: dict, args: argparse.Namespace, as_of: str) -> None:
@@ -311,14 +338,13 @@ def _run_job(job_file: str, job: dict, args: argparse.Namespace, as_of: str) -> 
     )
     if "users_out" in job:
         users_out_path = export_logic.resolve_job_out(job["users_out"], as_of)
-        users_out_path.parent.mkdir(parents=True, exist_ok=True)
-        users_out_path.write_text(json.dumps(profiles_doc, indent=2))
+        export_logic.atomic_write_text(users_out_path, json.dumps(profiles_doc, indent=2))
         print(f"export digest: job {job_file}: user profiles -> {users_out_path}", file=sys.stderr)
 
     files_out_path = export_logic.resolve_job_out(job["files_out"], as_of) if "files_out" in job else None
 
     _run_digest(
-        channels_file, archive_root, workspace_glob, job.get("days", args.days), as_of,
+        channels_file, archive_root, workspace_glob, _job_window_days(job, args, as_of), as_of,
         job["out"], handler, profiles_doc=profiles_doc, split_by_month=split_by_month,
         files_out_path=files_out_path, spill_dir=_job_spill_dir(job, args),
         resume=bool(job.get("resume", args.resume)),
@@ -327,6 +353,12 @@ def _run_job(job_file: str, job: dict, args: argparse.Namespace, as_of: str) -> 
 
 def _digest(args: argparse.Namespace) -> int:
     as_of = args.as_of or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if args.days is not None and args.months is not None:
+        print("export digest: --days and --months are mutually exclusive", file=sys.stderr)
+        return 2
+    if args.months is not None and args.months < 1:
+        print("export digest: --months must be >= 1", file=sys.stderr)
+        return 2
 
     if args.jobs:
         exit_code = 0
@@ -364,7 +396,7 @@ def _digest(args: argparse.Namespace) -> int:
         print("export digest: --split-by-month requires a {month} placeholder in --out", file=sys.stderr)
         return 2
     _run_digest(
-        Path(args.channels_file), Path(args.archive_root), args.workspace_glob, args.days, as_of, out_template,
+        Path(args.channels_file), Path(args.archive_root), args.workspace_glob, _cli_window_days(args, as_of), as_of, out_template,
         handler, split_by_month=args.split_by_month,
         spill_dir=Path(args.spill_dir).expanduser() if args.spill_dir else None, resume=args.resume,
     )
@@ -378,8 +410,8 @@ def _prune(args: argparse.Namespace) -> int:
         sorted(exports_dir.iterdir()), today=today, include_files=args.include_files,
     )
 
-    for msg in plan.partial:
-        print(f"export prune: partial: {msg}", file=sys.stderr)
+    for msg in plan.notes:
+        print(f"export prune: note: {msg}", file=sys.stderr)
     for path in plan.invalid:
         print(f"export prune: invalid (left in place): {path.name}", file=sys.stderr)
     for msg in plan.gaps:
