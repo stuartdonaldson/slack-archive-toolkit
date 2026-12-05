@@ -2749,3 +2749,81 @@ def test_gather_and_shard_resume_skips_done_channel_and_recovers_its_months(tmp_
     assert [c.parent.name for c in convert_calls] == ["f3bbb"]
     assert months_seen == {"2026-04", "2026-05", "2026-06"}
     assert len(channels_meta) == 2
+
+
+# ---- sat-3to: whole-month window, placeholder validation, atomic/.prev writes ----
+
+def _job(tmp_path, **extra):
+    job_file = tmp_path / "job.json"
+    job_file.write_text(json.dumps({
+        "type": "digest", "archive_root": "/archive", "workspaces": ["f3x"],
+        "out": "x-digest-{month}.{as_of}.json", "split_by_month": True, **extra,
+    }))
+    return job_file
+
+
+def test_months_window_days_starts_on_the_first_of_the_oldest_month():
+    # months=4 at 2026-12-05: Sep 1 .. Dec 5 = 30 + 31 + 30 + 5
+    assert export_logic.months_window_days(4, "2026-12-05") == 96
+    assert export_logic.trailing_days_range(96, "2026-12-05")[0] == "2026-09-01"
+
+
+def test_months_window_days_one_is_current_month_and_crosses_year():
+    assert export_logic.months_window_days(1, "2026-12-05") == 5
+    days = export_logic.months_window_days(3, "2026-01-15")
+    assert export_logic.trailing_days_range(days, "2026-01-15")[0] == "2025-11-01"
+
+
+def test_resolve_window_days_precedence():
+    assert export_logic.resolve_window_days("2026-12-05", 30, 4, all_months=True) is None
+    assert export_logic.resolve_window_days("2026-12-05", None, 4) == 96
+    assert export_logic.resolve_window_days("2026-12-05", 30) == 30
+    assert export_logic.resolve_window_days("2026-12-05", None) is None
+
+
+def test_load_job_months_and_days_are_mutually_exclusive(tmp_path):
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        export_logic.load_job(_job(tmp_path, months=4, days=30))
+    assert export_logic.load_job(_job(tmp_path, months=4, days=None))["months"] == 4
+
+
+@pytest.mark.parametrize("bad", [0, -1, "4", 2.5, True])
+def test_load_job_rejects_bad_months(tmp_path, bad):
+    with pytest.raises(ValueError, match="months"):
+        export_logic.load_job(_job(tmp_path, months=bad))
+
+
+@pytest.mark.parametrize("key", ["users_out", "files_out"])
+def test_load_job_rejects_month_or_unknown_placeholder_in_users_files_out(tmp_path, key):
+    with pytest.raises(ValueError, match="placeholder"):
+        export_logic.load_job(_job(tmp_path, **{key: "~/e/f3-x-{month}.json"}))
+    with pytest.raises(ValueError, match="placeholder"):
+        export_logic.load_job(_job(tmp_path, **{key: "~/e/f3-x-{bogus}.json"}))
+    assert export_logic.load_job(_job(tmp_path, **{key: "~/e/f3-x-{as_of}.json"}))
+    assert export_logic.load_job(_job(tmp_path, **{key: "~/e/f3-x.json"}))
+
+
+def test_load_job_rejects_unknown_placeholder_in_out(tmp_path):
+    with pytest.raises(ValueError, match="placeholder"):
+        export_logic.load_job(_job(tmp_path, out="x-{month}-{nope}.json"))
+
+
+def test_write_files_sidecar_copies_readable_previous_to_prev(tmp_path):
+    path = tmp_path / "f3-x-files.json"
+    export_logic.write_files_sidecar(path, {"v": 1})
+    assert not (tmp_path / "f3-x-files.prev.json").exists()
+    prev = export_logic.write_files_sidecar(path, {"v": 2})
+    assert prev == tmp_path / "f3-x-files.prev.json"
+    assert json.loads(prev.read_text()) == {"v": 1}
+    assert json.loads(path.read_text()) == {"v": 2}
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_write_files_sidecar_does_not_clobber_good_prev_with_corrupt_current(tmp_path):
+    path = tmp_path / "f3-x-files.json"
+    export_logic.write_files_sidecar(path, {"v": 1})
+    export_logic.write_files_sidecar(path, {"v": 2})
+    path.write_text("{trunc")
+    export_logic.write_files_sidecar(path, {"v": 3})
+    assert json.loads((tmp_path / "f3-x-files.prev.json").read_text()) == {"v": 1}
+    assert json.loads(path.read_text()) == {"v": 3}

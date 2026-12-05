@@ -34,6 +34,8 @@ def _base_args(**overrides) -> argparse.Namespace:
         channels_file="./channels.json",
         workspace_glob="f3*",  # args.workspace_glob is the dest for the --workspace CLI flag
         days=180,
+        months=None,
+        all_months=False,
         as_of="2026-07-01",
         out=None,
         leadership_handler=None,
@@ -351,3 +353,35 @@ def test_monthly_returns_clean_error_when_channel_is_locked(tmp_path, monkeypatc
         rc = export._monthly(args)
 
     assert rc != 0
+
+
+# ---- sat-3to: --months / --all-months wiring ----
+
+def test_digest_months_flag_becomes_whole_month_days(tmp_path, monkeypatch):
+    _, fake_write_monthly_digests = _stub_profiles(monkeypatch)
+    out_template = str(tmp_path / "digest-{month}.json")
+    args = _base_args(archive_root=str(tmp_path), out=out_template, split_by_month=True, days=None, months=4)
+    assert export._digest(args) == 0
+    assert fake_write_monthly_digests.calls == [export_logic.months_window_days(4, "2026-07-01")]
+
+
+def test_digest_all_months_overrides_window(tmp_path, monkeypatch):
+    _, fake_write_monthly_digests = _stub_profiles(monkeypatch)
+    out_template = str(tmp_path / "digest-{month}.json")
+    args = _base_args(archive_root=str(tmp_path), out=out_template, split_by_month=True, all_months=True)
+    assert export._digest(args) == 0
+    assert fake_write_monthly_digests.calls == [None]
+
+
+def test_digest_days_and_months_together_rejected(tmp_path, capsys):
+    args = _base_args(archive_root=str(tmp_path), days=30, months=4)
+    assert export._digest(args) == 2
+    assert "mutually exclusive" in capsys.readouterr().err
+
+
+def test_job_months_window_and_all_months_override():
+    job = {"months": 4, "days": None}
+    assert export._job_window_days(job, _base_args(), "2026-07-01") == export_logic.months_window_days(4, "2026-07-01")
+    assert export._job_window_days(job, _base_args(all_months=True), "2026-07-01") is None
+    assert export._job_window_days({"days": None}, _base_args(), "2026-07-01") is None
+    assert export._job_window_days({}, _base_args(), "2026-07-01") == 180
