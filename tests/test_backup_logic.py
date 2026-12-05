@@ -52,7 +52,7 @@ def test_backup_channel_archives_when_no_existing_db(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
     monkeypatch.setattr(backup_logic.slackdump, "archive", lambda cid, out: calls.append(("archive", cid, out)))
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: calls.append(("resume", d)))
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": calls.append(("resume", d)))
 
     archive_root = tmp_path / "archive"
     kind = backup_logic.backup_channel("C1", "general", "f3test", archive_root, cache_dir=tmp_path / "cache")
@@ -64,7 +64,7 @@ def test_backup_channel_archives_when_no_existing_db(tmp_path, monkeypatch):
 def test_backup_channel_writes_last_backup_stamp_on_archive(tmp_path, monkeypatch):
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
     monkeypatch.setattr(backup_logic.slackdump, "archive", lambda cid, out: None)
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: None)
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": None)
 
     archive_root = tmp_path / "archive"
     backup_logic.backup_channel("C1", "general", "f3test", archive_root, cache_dir=tmp_path / "cache")
@@ -82,7 +82,7 @@ def test_backup_channel_writes_last_backup_stamp_on_resume(tmp_path, monkeypatch
 
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
     monkeypatch.setattr(backup_logic.slackdump, "archive", lambda cid, out: None)
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: None)
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": None)
     monkeypatch.setattr(backup_logic.slackdump, "dedupe", lambda d: 0)
 
     backup_logic.backup_channel("C1", "general", "f3test", archive_root, cache_dir=tmp_path / "cache")
@@ -100,7 +100,7 @@ def test_backup_channel_resumes_when_db_already_exists(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
     monkeypatch.setattr(backup_logic.slackdump, "archive", lambda cid, out: calls.append(("archive", cid, out)))
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: calls.append(("resume", d)))
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": calls.append(("resume", d)))
     monkeypatch.setattr(backup_logic.slackdump, "dedupe", lambda d: calls.append(("dedupe", d)) or 0)
 
     kind = backup_logic.backup_channel("C1", "general", "f3test", archive_root, cache_dir=tmp_path / "cache")
@@ -118,7 +118,7 @@ def test_backup_channel_dedupe_failure_is_non_fatal(tmp_path, monkeypatch):
     _make_db(channel_directory / "slackdump.sqlite", message_count=5)
 
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: None)
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": None)
 
     def _boom(d):
         raise backup_logic.slackdump.SlackdumpError("tools dedupe: boom")
@@ -258,7 +258,7 @@ def test_backup_channel_backfills_bot_images_after_resume(tmp_path, monkeypatch)
 
     calls = []
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: None)
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": None)
     monkeypatch.setattr(backup_logic.slackdump, "dedupe", lambda d: 0)
     monkeypatch.setattr(
         backup_logic.bot_images_logic,
@@ -281,7 +281,7 @@ def test_backup_channel_bot_image_backfill_failure_is_non_fatal(tmp_path, monkey
     _make_db(channel_directory / "slackdump.sqlite", message_count=5)
 
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: None)
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": None)
     monkeypatch.setattr(backup_logic.slackdump, "dedupe", lambda d: 0)
 
     def _boom(d, log=None):
@@ -305,7 +305,7 @@ def test_backup_channel_wipes_and_rearchives_when_existing_db_has_zero_messages(
     calls = []
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
     monkeypatch.setattr(backup_logic.slackdump, "archive", lambda cid, out: calls.append(("archive", cid, out)))
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: calls.append(("resume", d)))
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": calls.append(("resume", d)))
 
     kind = backup_logic.backup_channel(
         "C77PPNCUT", "all-pax", "f3test", archive_root, cache_dir=tmp_path / "cache"
@@ -325,7 +325,7 @@ def test_backup_channel_wipes_and_rearchives_when_existing_db_is_unreadable(tmp_
     calls = []
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
     monkeypatch.setattr(backup_logic.slackdump, "archive", lambda cid, out: calls.append(("archive", cid, out)))
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: calls.append(("resume", d)))
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": calls.append(("resume", d)))
 
     kind = backup_logic.backup_channel("C1", "general", "f3test", archive_root, cache_dir=tmp_path / "cache")
 
@@ -342,7 +342,7 @@ def test_backup_channel_full_resync_always_archives_into_a_fresh_dated_dir(tmp_p
     calls = []
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
     monkeypatch.setattr(backup_logic.slackdump, "archive", lambda cid, out: calls.append(("archive", cid, out)))
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: calls.append(("resume", d)))
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": calls.append(("resume", d)))
 
     kind = backup_logic.backup_channel(
         "C1", "general", "f3test", archive_root, full=True, cache_dir=tmp_path / "cache"
@@ -372,7 +372,7 @@ def test_backup_channel_updates_last_posted_after_successful_resume(tmp_path, mo
     )
 
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: None)
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": None)
     monkeypatch.setattr(backup_logic.slackdump, "dedupe", lambda d: 0)
 
     backup_logic.backup_channel("C1", "general", "f3test", archive_root, cache_dir=cache_dir)
@@ -436,7 +436,7 @@ def test_run_continues_on_per_channel_failure_and_reports_overall_failure(tmp_pa
 
     attempted = []
 
-    def fake_backup_channel(channel_id, slug, workspace, archive_root, full=False, cache_dir=None):
+    def fake_backup_channel(channel_id, slug, workspace, archive_root, full=False, cache_dir=None, thread_scan="recent"):
         attempted.append(slug)
         if slug == "bad":
             raise slackdump.SlackdumpError("boom")
@@ -466,7 +466,7 @@ def test_run_skips_locked_channel_and_continues(tmp_path, monkeypatch):
 
     attempted = []
 
-    def fake_backup_channel(channel_id, slug, workspace, archive_root, full=False, cache_dir=None):
+    def fake_backup_channel(channel_id, slug, workspace, archive_root, full=False, cache_dir=None, thread_scan="recent"):
         attempted.append(slug)
         if slug == "busy":
             raise channel_lock.ChannelLockedError("locked by pid 123")
@@ -487,7 +487,7 @@ def test_backup_channel_raises_when_channel_already_locked(tmp_path, monkeypatch
     channel_directory = archive_root / "f3test" / "general"
     monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
     monkeypatch.setattr(backup_logic.slackdump, "archive", lambda cid, out: None)
-    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d: None)
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": None)
 
     with channel_lock.channel_lock(channel_directory):
         with pytest.raises(channel_lock.ChannelLockedError):
@@ -513,7 +513,7 @@ def test_run_skips_workspace_whose_catalog_refresh_fails_and_backs_up_the_rest(t
     monkeypatch.setattr(backup_logic.catalog_logic, "refresh_full", lambda ws, cache_dir=None: None)
     monkeypatch.setattr(
         backup_logic, "backup_channel",
-        lambda cid, slug, ws, root, full=False, cache_dir=None: attempted.append((ws, slug)) or "archive",
+        lambda cid, slug, ws, root, full=False, cache_dir=None, thread_scan="recent": attempted.append((ws, slug)) or "archive",
     )
 
     all_ok = backup_logic.run(channels_file, tmp_path / "archive", cache_dir=tmp_path / "cache")
@@ -549,7 +549,7 @@ def test_run_processes_most_recently_active_channels_first(tmp_path, monkeypatch
     monkeypatch.setattr(backup_logic.catalog_logic, "refresh_full", lambda ws, cache_dir=None: None)
     monkeypatch.setattr(
         backup_logic, "backup_channel",
-        lambda cid, slug, ws, root, full=False, cache_dir=None: attempted.append(slug) or "resume",
+        lambda cid, slug, ws, root, full=False, cache_dir=None, thread_scan="recent": attempted.append(slug) or "resume",
     )
 
     backup_logic.run(channels_file, tmp_path / "archive", cache_dir=cache_dir)
@@ -618,7 +618,7 @@ def test_run_interleaves_across_workspaces_instead_of_draining_one_first(tmp_pat
     monkeypatch.setattr(backup_logic.catalog_logic, "refresh_full", lambda ws, cache_dir=None: None)
     monkeypatch.setattr(
         backup_logic, "backup_channel",
-        lambda cid, slug, ws, root, full=False, cache_dir=None: attempted_workspaces.append(ws) or "archive",
+        lambda cid, slug, ws, root, full=False, cache_dir=None, thread_scan="recent": attempted_workspaces.append(ws) or "archive",
     )
 
     backup_logic.run(channels_file, tmp_path / "archive", cache_dir=cache_dir)
@@ -893,7 +893,7 @@ def test_run_full_resync_ignores_cadence_and_checks_everything(tmp_path, monkeyp
     attempted = []
     monkeypatch.setattr(
         backup_logic, "backup_channel",
-        lambda cid, slug, ws, root, full=False, cache_dir=None: attempted.append(slug) or "archive",
+        lambda cid, slug, ws, root, full=False, cache_dir=None, thread_scan="recent": attempted.append(slug) or "archive",
     )
 
     backup_logic.run(channels_file, tmp_path / "archive", full=True, cache_dir=cache_dir, today=TODAY)
@@ -918,7 +918,7 @@ def _attempt_recorder(monkeypatch):
     monkeypatch.setattr(backup_logic.catalog_logic, "refresh_full", lambda ws, cache_dir=None: None)
     monkeypatch.setattr(
         backup_logic, "backup_channel",
-        lambda cid, slug, ws, root, full=False, cache_dir=None: attempted.append((ws, slug)) or "archive",
+        lambda cid, slug, ws, root, full=False, cache_dir=None, thread_scan="recent": attempted.append((ws, slug)) or "archive",
     )
     return attempted
 
@@ -977,3 +977,42 @@ def test_run_no_selectors_backs_up_everything(tmp_path, monkeypatch):
     backup_logic.run(channels_file, tmp_path / "archive", cache_dir=tmp_path / "cache")
 
     assert len(attempted) == 4
+
+
+def test_backup_channel_passes_thread_scan_to_resume(tmp_path, monkeypatch):
+    archive_root = tmp_path / "archive"
+    channel_directory = archive_root / "f3test" / "general"
+    channel_directory.mkdir(parents=True)
+    _make_db(channel_directory / "slackdump.sqlite", message_count=5)
+    seen = []
+    monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": seen.append(thread_scan))
+    monkeypatch.setattr(backup_logic.slackdump, "dedupe", lambda d: 0)
+
+    backup_logic.backup_channel("C1", "general", "f3test", archive_root, cache_dir=tmp_path / "cache")
+    backup_logic.backup_channel(
+        "C1", "general", "f3test", archive_root, cache_dir=tmp_path / "cache", thread_scan="full"
+    )
+
+    assert seen == ["recent", "full"]
+
+
+def test_run_full_thread_scan_bypasses_cadence_filter(tmp_path, monkeypatch):
+    channels_file = tmp_path / "channels.json"
+    channels_file.write_text(json.dumps([
+        {"id": "C1", "name": "dormant", "workspace": "f3a"},
+    ]))
+    monkeypatch.setattr(backup_logic.catalog_logic, "refresh_fast", lambda ws, cache_dir=None: None)
+    monkeypatch.setattr(backup_logic.catalog_logic, "refresh_full", lambda ws, cache_dir=None: None)
+    monkeypatch.setattr(backup_logic, "should_check_tonight", lambda *a, **k: False)
+    seen = []
+    monkeypatch.setattr(
+        backup_logic, "backup_channel",
+        lambda cid, slug, ws, root, full=False, cache_dir=None, thread_scan="recent":
+            seen.append(thread_scan) or "resume",
+    )
+
+    backup_logic.run(channels_file, tmp_path / "archive", cache_dir=tmp_path / "cache")
+    assert seen == []
+    backup_logic.run(channels_file, tmp_path / "archive", cache_dir=tmp_path / "cache", thread_scan="full")
+    assert seen == ["full"]

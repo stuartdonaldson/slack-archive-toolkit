@@ -96,7 +96,17 @@ rsync -a --delete \
     ./slackbackup channel register '*' '*' --channels-file channels.json 2>&1 | grep -v ' — already-registered$'
     echo "----- channel register exited ${PIPESTATUS[0]} -----"
 
-    ./slackbackup backup run channels.json "$ARCHIVE_ROOT"
+    # Thread re-scan (sat-ax0): plain resume misses late replies to threads older
+    # than its 1-week lookback. Scheduler runs Wed+Sat, so "Saturday with
+    # day-of-month <= 7" is the first Saturday of the month = one full sweep
+    # (every known thread) per month; all other runs re-scan only threads with
+    # a reply in the last 90 days (--thread-scan recent).
+    THREAD_SCAN=recent
+    if [ "$(date +%u)" = 6 ] && [ "$(date +%-d)" -le 7 ]; then
+        THREAD_SCAN=full
+    fi
+    echo "backup run: thread scan = $THREAD_SCAN"
+    ./slackbackup backup run channels.json "$ARCHIVE_ROOT" --thread-scan "$THREAD_SCAN"
     echo "----- backup run exited $? -----"
 
     # Per-recipient report jobs (jobs/*.json, gitignored - see .gitignore's

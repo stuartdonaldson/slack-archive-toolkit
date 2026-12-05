@@ -24,8 +24,23 @@ from pathlib import Path
 # archive, so they get generous bounds. All three are MODIFIABLE - tune if
 # a legitimately large channel starts tripping one.
 DEDUPE_TIMEOUT_SECONDS = 900  # 15 min - local-only; should be seconds normally
-RESUME_TIMEOUT_SECONDS = 3600  # 1 hour - incremental, but lookback can be large
+# 1 hour. Measured 2026-12-05 (sat-ax0): a full -threads sweep of f3seattle/2nd-f
+# (79 known threads) took 72s, the p90d "recent" scan 42s - cost scales with
+# thread count, ~1s/thread, so even a 1000-thread channel stays well inside this.
+RESUME_TIMEOUT_SECONDS = 3600
 ARCHIVE_TIMEOUT_SECONDS = 7200  # 2 hours - first-ever full history + files
+
+
+# Thread re-scan modes for resume() (sat-ax0). Plain `resume` only re-reads
+# the p1w lookback window, so late replies to older threads are never fetched.
+# `-threads` re-reads every known thread regardless of -lookback.
+THREAD_SCAN_RECENT = "recent"  # -threads, skipping threads quiet for > STALE_THREAD_WINDOW
+THREAD_SCAN_FULL = "full"  # -threads over every known thread (periodic sweep / backfill)
+THREAD_SCAN_MODES = (THREAD_SCAN_RECENT, THREAD_SCAN_FULL)
+# ISO 8601 duration for -skip-stale-threads: threads whose latest reply is older
+# than this are skipped in "recent" mode. 90 days is the user's explicit decision
+# (sat-ax0), not 30.
+STALE_THREAD_WINDOW = "p90d"
 
 
 class SlackdumpError(RuntimeError):
@@ -117,11 +132,16 @@ def archive(channel_id: str, out_dir: Path) -> None:
         raise SlackdumpError(f"slackdump archive failed: {result.stderr}")
 
 
-def resume(channel_dir: Path) -> None:
+def resume(channel_dir: Path, thread_scan: str = THREAD_SCAN_RECENT) -> None:
     # -dedupe deliberately never passed: confirmed to delete thread-root
     # rows (SlackBackup-d3r). Accept duplicate rows across resume cycles -
     # dedupe(), below, cleans them up as a separate, verified-safe step.
-    result = _run(["resume", str(channel_dir)], timeout=RESUME_TIMEOUT_SECONDS)
+    if thread_scan not in THREAD_SCAN_MODES:
+        raise ValueError(f"unknown thread_scan mode: {thread_scan!r}")
+    args = ["resume", "-channel-users", "-threads"]
+    if thread_scan == THREAD_SCAN_RECENT:
+        args += ["-skip-stale-threads", STALE_THREAD_WINDOW]
+    result = _run([*args, str(channel_dir)], timeout=RESUME_TIMEOUT_SECONDS)
     if result.returncode != 0:
         raise SlackdumpError(f"slackdump resume failed: {result.stderr}")
 

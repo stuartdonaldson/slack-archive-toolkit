@@ -180,6 +180,14 @@ night's cron fire):
   `dedupe` (local sqlite-only, no network) gets a tight bound; `archive`/`resume` (real network
   I/O + file downloads, can legitimately run long on a channel's first-ever full history) get
   generous ones.
+- **Thread re-scan on resume** (`slackdump.resume(thread_scan=...)`, `backup run --thread-scan
+  {recent,full}`, sat-ax0) — plain `resume` never fetches late non-broadcast replies to threads
+  older than its 1-week lookback. Every resume now runs `resume -channel-users -threads`;
+  `recent` (default) adds `-skip-stale-threads p90d` (`slackdump.STALE_THREAD_WINDOW`: threads
+  whose latest reply is within 90 days are re-read), `full` omits the filter and re-reads every
+  known thread, catching revived dormant threads. The nightly script uses `full` on the first
+  Saturday of each month. First-time `archive` already fetches threads and is unchanged. See
+  `docs/references/slackdump-cli-notes.md` for the measured behaviour.
 - **CHANNEL_USER fast-path dedupe** (`backup_logic._dedupe_channel_user_fast`, SlackBackup
   sat-ece) — even with the timeout above, `tools dedupe -mode message-key -execute` still hit
   `DEDUPE_TIMEOUT_SECONDS` and got killed on channels whose `CHANNEL_USER` table has grown very

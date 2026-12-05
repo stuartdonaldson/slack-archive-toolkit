@@ -259,6 +259,7 @@ def backup_channel(
     archive_root: Path,
     full: bool = False,
     cache_dir: Path = catalog_logic.DEFAULT_CACHE_DIR,
+    thread_scan: str = slackdump.THREAD_SCAN_RECENT,
 ) -> str:
     """Returns "archive" or "resume" - which path was taken, for the
     caller's own summary/tally. A full re-sync always counts as "archive".
@@ -331,7 +332,7 @@ def backup_channel(
         # rows (SlackBackup-d3r). Accept duplicate rows across resume cycles -
         # cleaned up immediately below via the separate, verified-safe
         # `tools dedupe` command instead (SlackBackup-9hq).
-        slackdump.resume(channel_directory)
+        slackdump.resume(channel_directory, thread_scan)
         _dedupe_quietly(channel_directory)
         catalog_logic.update_last_posted(cache_dir, workspace, channel_id, _max_message_ts(db_path))
         _backfill_bot_images_quietly(channel_directory)
@@ -382,6 +383,7 @@ def run(
     today: date | None = None,
     workspace_selector: str | None = None,
     channel_selector: str | None = None,
+    thread_scan: str = slackdump.THREAD_SCAN_RECENT,
 ) -> bool:
     """Returns True if every channel backed up successfully. Within each
     workspace, channels are ordered most-recently-active first (real
@@ -464,7 +466,10 @@ def run(
         workspace = entry["workspace"]
         record = catalog_cache[workspace].get("channels", {}).get(entry["id"], {})
         # -full always re-syncs; the cadence filter only governs incremental runs.
-        if not full and not should_check_tonight(entry, record, today):
+        # A full thread sweep (sat-ax0) also bypasses it, else cadence-skipped
+        # dormant channels would miss the sweep/backfill.
+        sweep = thread_scan == slackdump.THREAD_SCAN_FULL
+        if not full and not sweep and not should_check_tonight(entry, record, today):
             _log(
                 f"backup run: skipping {entry['name']} ({entry['id']}) in {workspace} "
                 "- not due tonight (cadence)"
@@ -500,7 +505,8 @@ def run(
         channel_start = time.monotonic()
         try:
             kind = backup_channel(
-                entry["id"], entry["name"], workspace, archive_root, full, cache_dir=cache_dir
+                entry["id"], entry["name"], workspace, archive_root, full, cache_dir=cache_dir,
+                thread_scan=thread_scan,
             )
             elapsed = time.monotonic() - channel_start
             _log(f"backup run: finished {entry['name']} in {workspace} ({kind}, {elapsed:.1f}s)")

@@ -45,3 +45,12 @@ def test_missing_required_subcommand_is_rejected():
     parser = build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["workspace"])
+
+
+def test_backup_run_thread_scan_defaults_to_recent_and_accepts_full():
+    parser = build_parser()
+    base = ["backup", "run", "channels.json", "/tmp/archive"]
+    assert parser.parse_args(base).thread_scan == "recent"
+    assert parser.parse_args([*base, "--thread-scan", "full"]).thread_scan == "full"
+    with pytest.raises(SystemExit):
+        parser.parse_args([*base, "--thread-scan", "bogus"])
