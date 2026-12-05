@@ -216,6 +216,12 @@ def _dedupe_channel_user_fast_quietly(channel_directory: Path) -> None:
         _log(f"backup: dedupe removed {removed} duplicate channel_user row(s) from {channel_directory}")
 
 
+# Channels whose CLI dedupe failed during the current run() (sat-ax0): the
+# failure stays non-fatal, but is logged as a WARNING and counted in the
+# end-of-run summary so accumulating duplicate rows don't go unnoticed.
+_dedupe_failures: list[str] = []
+
+
 def _dedupe_quietly(channel_directory: Path) -> None:
     """Runs the CHANNEL_USER fast path, then slackdump.dedupe() (the CLI's
     `tools dedupe -mode message-key -execute`) after a resume, each
@@ -230,7 +236,12 @@ def _dedupe_quietly(channel_directory: Path) -> None:
     try:
         removed = slackdump.dedupe(channel_directory)
     except slackdump.SlackdumpError as exc:
-        _log(f"backup: dedupe failed for {channel_directory} (non-fatal, continuing): {exc}")
+        _dedupe_failures.append(str(channel_directory))
+        _log(
+            f"backup: WARNING dedupe failed for {channel_directory} - duplicate rows remain "
+            f"(non-fatal, continuing): {exc}",
+            file=sys.stderr,
+        )
         return
     if removed:
         _log(f"backup: dedupe removed {removed} duplicate message row(s) from {channel_directory}")
@@ -253,6 +264,13 @@ def _backfill_bot_images_quietly(channel_directory: Path) -> None:
         _log(f"backup: bot-image backfill downloaded {stats.downloaded} new image(s) for {channel_directory}")
 
 
+def _check_thread_scan(thread_scan: str) -> None:
+    if thread_scan not in slackdump.THREAD_SCAN_MODES:
+        raise channel_logic.ChannelError(
+            f"invalid thread_scan {thread_scan!r}; expected one of {slackdump.THREAD_SCAN_MODES}"
+        )
+
+
 def backup_channel(
     channel_id: str,
     channel_slug: str,
@@ -270,6 +288,7 @@ def backup_channel(
     colliding with a still-running nightly, or vice versa. Callers
     processing a batch (see run(), below) treat that as skip-and-continue,
     same as slackdump.SlackdumpError."""
+    _check_thread_scan(thread_scan)
     slackdump.select_workspace_or_die(workspace)
     archive_root.mkdir(parents=True, exist_ok=True)
     channel_directory = channel_dir(archive_root, workspace, channel_slug)
@@ -433,6 +452,8 @@ def run(
     spreads calls out so one workspace's bucket has time to refill while
     others are being worked, instead of exhausting one bucket completely
     before moving to the next."""
+    _check_thread_scan(thread_scan)
+    _dedupe_failures.clear()
     entries = channel_logic.validate(channels_file)
 
     # Optional subset selectors (same comma-separated glob semantics as
@@ -498,6 +519,7 @@ def run(
     # skipped channels no longer distort the interleaving order or inflate
     # the X/Y counts of the channels that do get processed.
     total_entries = len(entries)
+    sweep = thread_scan == slackdump.THREAD_SCAN_FULL
     due_entries = []
     for entry in entries:
         workspace = entry["workspace"]
@@ -505,7 +527,6 @@ def run(
         # -full always re-syncs; the cadence filter only governs incremental runs.
         # A full thread sweep (sat-ax0) also bypasses it, else cadence-skipped
         # dormant channels would miss the sweep/backfill.
-        sweep = thread_scan == slackdump.THREAD_SCAN_FULL
         if not full and not sweep and not should_check_tonight(entry, record, today):
             _log(
                 f"backup run: skipping {entry['name']} ({entry['id']}) in {workspace} "
@@ -583,7 +604,7 @@ def run(
         f"{counts['resume']} resume(s), {counts['reconciled']} reconciled (no resume checkpoint), "
         f"{counts['skipped']} not-due skip(s), "
         f"{counts['locked']} locked skip(s), "
-        f"{counts['failed']} failure(s){skipped_note}, {total_elapsed / 60:.1f} min total"
+        f"{counts['failed']} failure(s), {len(_dedupe_failures)} dedupe failure(s){skipped_note}, {total_elapsed / 60:.1f} min total"
     )
     return all_ok
 

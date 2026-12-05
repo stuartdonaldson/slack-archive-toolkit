@@ -1211,6 +1211,8 @@ def test_run_counts_reconciled_separately_from_failures(tmp_path, monkeypatch, c
     out = capsys.readouterr().out
     assert "1 reconciled (no resume checkpoint)" in out
     assert "0 failure(s)" in out
+
+
 def test_backup_channel_passes_thread_scan_to_resume(tmp_path, monkeypatch):
     archive_root = tmp_path / "archive"
     channel_directory = archive_root / "f3test" / "general"
@@ -1248,3 +1250,39 @@ def test_run_full_thread_scan_bypasses_cadence_filter(tmp_path, monkeypatch):
     assert seen == []
     backup_logic.run(channels_file, tmp_path / "archive", cache_dir=tmp_path / "cache", thread_scan="full")
     assert seen == ["full"]
+
+
+def test_dedupe_failure_is_warned_and_counted_but_not_fatal(tmp_path, monkeypatch, capsys):
+    channels_file = tmp_path / "channels.json"
+    channels_file.write_text(json.dumps([{"id": "C1", "name": "general", "workspace": "f3a"}]))
+    archive_root = tmp_path / "archive"
+    channel_directory = archive_root / "f3a" / "general"
+    channel_directory.mkdir(parents=True)
+    _make_db(channel_directory / "slackdump.sqlite", message_count=5)
+    monkeypatch.setattr(backup_logic.catalog_logic, "refresh_fast", lambda ws, cache_dir=None: None)
+    monkeypatch.setattr(backup_logic.catalog_logic, "refresh_full", lambda ws, cache_dir=None: None)
+    monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", lambda ws: None)
+    monkeypatch.setattr(backup_logic.slackdump, "resume", lambda d, thread_scan="recent": None)
+
+    def boom(d):
+        raise backup_logic.slackdump.SlackdumpError("dedupe exploded")
+
+    monkeypatch.setattr(backup_logic.slackdump, "dedupe", boom)
+
+    assert backup_logic.run(channels_file, archive_root, cache_dir=tmp_path / "cache") is True
+
+    captured = capsys.readouterr()
+    assert "WARNING dedupe failed" in captured.err
+    assert "dedupe exploded" in captured.err
+    assert "1 dedupe failure(s)" in captured.out
+
+
+def test_invalid_thread_scan_raises_channel_error_before_any_work(tmp_path, monkeypatch):
+    def fail(*a, **k):
+        raise AssertionError("workspace selected before thread_scan was validated")
+
+    monkeypatch.setattr(backup_logic.slackdump, "select_workspace_or_die", fail)
+    with pytest.raises(backup_logic.channel_logic.ChannelError):
+        backup_logic.backup_channel("C1", "general", "f3a", tmp_path, thread_scan="bogus")
+    with pytest.raises(backup_logic.channel_logic.ChannelError):
+        backup_logic.run(tmp_path / "missing.json", tmp_path, thread_scan="bogus")

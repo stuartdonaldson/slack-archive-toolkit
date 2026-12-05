@@ -155,9 +155,16 @@ log (`----- <step> exited N -----`) rather than acted on.
 `resume` also re-reads threads so late replies to old threads are captured (see
 `docs/DESIGN.md` §Thread re-scan on resume). `backup run --thread-scan recent` (default) re-reads
 threads with a reply in the last 90 days (`slackdump.STALE_THREAD_WINDOW`); `--thread-scan full`
-re-reads every known thread. `scripts/nightly-backup-digest.sh` runs on Wed and Sat and picks
-`full` when it is a Saturday with day-of-month <= 7 (the first Saturday of the month), `recent`
-otherwise. A full sweep of a channel with ~80 threads takes ~70s; `RESUME_TIMEOUT_SECONDS`
+re-reads every known thread. `scripts/nightly-backup-digest.sh` picks `full` when
+`~/slack-backups/.last-full-thread-sweep` (the date of the last successful full sweep) is missing
+or 30+ days old, `recent` otherwise, for both the channels.json and dms.json runs (helper:
+`scripts/lib/thread_scan_helpers.sh`). The file is written only when the channels.json backup run
+exits 0, so a failed or missed sweep retries on the next scheduled run, and a manual run never
+triggers one by accident. **To force a sweep:** delete the file, or run
+`./slackbackup backup run channels.json ~/slack-backups --thread-scan full` by hand (a manual run
+does not update the file). A post-resume `tools dedupe` failure is non-fatal but logged as
+`WARNING dedupe failed` and counted as `N dedupe failure(s)` in the end-of-run summary. A full sweep
+of a channel with ~80 threads takes ~70s; `RESUME_TIMEOUT_SECONDS`
 (1 hour) is ample.
 
 **One-time backfill (operator-run)** for archives created before this change, which are missing

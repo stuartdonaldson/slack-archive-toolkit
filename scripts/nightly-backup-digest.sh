@@ -106,17 +106,24 @@ rsync -a \
     echo "----- channel register exited ${PIPESTATUS[0]} -----"
 
     # Thread re-scan (sat-ax0): plain resume misses late replies to threads older
-    # than its 1-week lookback. Scheduler runs Wed+Sat, so "Saturday with
-    # day-of-month <= 7" is the first Saturday of the month = one full sweep
-    # (every known thread) per month; all other runs re-scan only threads with
-    # a reply in the last 90 days (--thread-scan recent).
-    THREAD_SCAN=recent
-    if [ "$(date +%u)" = 6 ] && [ "$(date +%-d)" -le 7 ]; then
-        THREAD_SCAN=full
-    fi
+    # than its 1-week lookback. `recent` re-scans threads with a reply in the
+    # last 90 days; `full` re-reads every known thread. A full sweep runs when
+    # $THREAD_SWEEP_STATE is missing or >= 30 days old (scripts/lib/
+    # thread_scan_helpers.sh) and the state is stamped only when the
+    # channels.json run exits 0, so a failed sweep retries next run. Force one
+    # by deleting the state file.
+    # shellcheck source=lib/thread_scan_helpers.sh
+    source "$REPO_ROOT/scripts/lib/thread_scan_helpers.sh"
+    THREAD_SWEEP_STATE="$ARCHIVE_ROOT/.last-full-thread-sweep"
+    THREAD_SCAN="$(thread_scan_mode "$THREAD_SWEEP_STATE")"
     echo "backup run: thread scan = $THREAD_SCAN"
     ./slackbackup backup run channels.json "$ARCHIVE_ROOT" --thread-scan "$THREAD_SCAN"
-    echo "----- backup run exited $? -----"
+    BACKUP_RC=$?
+    echo "----- backup run exited $BACKUP_RC -----"
+    if [ "$THREAD_SCAN" = full ] && [ "$BACKUP_RC" -eq 0 ]; then
+        thread_scan_record "$THREAD_SWEEP_STATE"
+        echo "thread sweep recorded in $THREAD_SWEEP_STATE"
+    fi
 
     # DM/group-DM counterpart of the channel register+backup pair above -
     # dm_logic.register_matching() discovers/prunes dms.json the same way,

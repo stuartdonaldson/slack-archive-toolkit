@@ -189,6 +189,7 @@ def resume(channel_dir: Path, thread_scan: str = THREAD_SCAN_RECENT) -> None:
     # -dedupe deliberately never passed: confirmed to delete thread-root
     # rows (SlackBackup-d3r). Accept duplicate rows across resume cycles -
     # dedupe(), below, cleans them up as a separate, verified-safe step.
+    # -channel-users: see archive()'s comment above - same rationale.
     if thread_scan not in THREAD_SCAN_MODES:
         raise ValueError(f"unknown thread_scan mode: {thread_scan!r}")
     args = ["resume", "-channel-users", "-threads"]

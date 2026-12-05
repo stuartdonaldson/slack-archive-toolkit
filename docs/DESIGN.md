@@ -197,8 +197,10 @@ night's cron fire):
   older than its 1-week lookback. Every resume now runs `resume -channel-users -threads`;
   `recent` (default) adds `-skip-stale-threads p90d` (`slackdump.STALE_THREAD_WINDOW`: threads
   whose latest reply is within 90 days are re-read), `full` omits the filter and re-reads every
-  known thread, catching revived dormant threads. The nightly script uses `full` on the first
-  Saturday of each month, for both channels.json and dms.json runs. `--thread-scan full` also
+  known thread, catching revived dormant threads. The nightly script uses `full` when
+  `$ARCHIVE_ROOT/.last-full-thread-sweep` is missing or 30+ days old (stamped only after a
+  successful channels.json run, so failures retry; delete the file to force one), for both the
+  channels.json and dms.json runs. `--thread-scan full` also
   **bypasses the tiered cadence filter** in `backup_logic.run()` (like `-f`), so dormant channels
   are not skipped on a sweep or backfill. First-time `archive` and the sat-zg9 reconcile path
   (fresh archive into a temp dir, then copy new messages) already fetch threads and take no

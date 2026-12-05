@@ -329,6 +329,8 @@ def test_convert_export_failure_raises(monkeypatch, tmp_path):
         assert False, "expected SlackdumpError"
     except slackdump.SlackdumpError as exc:
         assert "boom" in str(exc)
+
+
 def _capture_resume_argv(monkeypatch, tmp_path, **kwargs):
     captured = {}
 
