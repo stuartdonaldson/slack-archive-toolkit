@@ -2808,22 +2808,54 @@ def test_load_job_rejects_unknown_placeholder_in_out(tmp_path):
         export_logic.load_job(_job(tmp_path, out="x-{month}-{nope}.json"))
 
 
+def _sc(n, tag=0):
+    return {"files": [{"id": f"F{i}"} for i in range(n)], "tag": tag}
+
+
 def test_write_files_sidecar_copies_readable_previous_to_prev(tmp_path):
     path = tmp_path / "f3-x-files.json"
-    export_logic.write_files_sidecar(path, {"v": 1})
+    export_logic.write_files_sidecar(path, _sc(2, 1))
     assert not (tmp_path / "f3-x-files.prev.json").exists()
-    prev = export_logic.write_files_sidecar(path, {"v": 2})
+    prev = export_logic.write_files_sidecar(path, _sc(3, 2))
     assert prev == tmp_path / "f3-x-files.prev.json"
-    assert json.loads(prev.read_text()) == {"v": 1}
-    assert json.loads(path.read_text()) == {"v": 2}
+    assert json.loads(prev.read_text()) == _sc(2, 1)
+    assert json.loads(path.read_text()) == _sc(3, 2)
     assert not list(tmp_path.glob(".*.tmp"))
 
 
 def test_write_files_sidecar_does_not_clobber_good_prev_with_corrupt_current(tmp_path):
     path = tmp_path / "f3-x-files.json"
-    export_logic.write_files_sidecar(path, {"v": 1})
-    export_logic.write_files_sidecar(path, {"v": 2})
+    export_logic.write_files_sidecar(path, _sc(2, 1))
+    export_logic.write_files_sidecar(path, _sc(3, 2))
     path.write_text("{trunc")
-    export_logic.write_files_sidecar(path, {"v": 3})
-    assert json.loads((tmp_path / "f3-x-files.prev.json").read_text()) == {"v": 1}
-    assert json.loads(path.read_text()) == {"v": 3}
+    export_logic.write_files_sidecar(path, _sc(4, 3))
+    assert json.loads((tmp_path / "f3-x-files.prev.json").read_text()) == _sc(2, 1)
+    assert json.loads(path.read_text()) == _sc(4, 3)
+
+
+def test_write_files_sidecar_shrunken_current_leaves_prev_alone_and_warns(tmp_path, capsys):
+    path = tmp_path / "f3-x-files.json"
+    prev_path = tmp_path / "f3-x-files.prev.json"
+    export_logic.write_files_sidecar(path, _sc(5, 1))
+    export_logic.write_files_sidecar(path, _sc(5, 2))        # prev now 5 files
+    export_logic.write_files_sidecar(path, _sc(2, 3))        # current shrank to 2
+    capsys.readouterr()
+    assert export_logic.write_files_sidecar(path, _sc(2, 4)) is None   # current (2) < prev (5)
+    err = capsys.readouterr().err
+    assert "5 files" in err and "only 2" in err
+    assert len(json.loads(prev_path.read_text())["files"]) == 5
+
+
+def test_atomic_write_text_cleans_up_temp_on_failure(tmp_path, monkeypatch):
+    target = tmp_path / "out.json"
+    def boom(*a, **k):
+        raise OSError("replace failed")
+    monkeypatch.setattr(export_logic.os, "replace", boom)
+    with pytest.raises(OSError):
+        export_logic.atomic_write_text(target, "x")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_load_job_placeholder_error_names_the_fix(tmp_path):
+    with pytest.raises(ValueError, match="fixed name such as"):
+        export_logic.load_job(_job(tmp_path, users_out="~/e/f3-x-users-{month}.json"))

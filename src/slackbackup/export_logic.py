@@ -440,7 +440,10 @@ def load_job(job_file: Path) -> dict:
         if unknown:
             names = ", ".join("{%s}" % n for n in sorted(unknown))
             ok = ", ".join("{%s}" % n for n in sorted(allowed))
-            raise ValueError(f"{job_file}: '{key}' has unsupported placeholder(s) {names}; only {ok} allowed")
+            hint = "" if key == "out" else (
+                f"; use a fixed name such as {{prefix}}-{'users' if key == 'users_out' else 'files'}.json"
+            )
+            raise ValueError(f"{job_file}: '{key}' has unsupported placeholder(s) {names}; only {ok} allowed{hint}")
     return job
 
 
@@ -471,29 +474,61 @@ def resolve_window_days(
 
 
 def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
-    """Writes via a sibling temp file + rename so a crash or concurrent
-    reader never sees a half-written export."""
+    """Writes via a unique sibling temp file (fsynced) + rename so a crash or
+    concurrent reader never sees a half-written export, and two writers never
+    share a temp name. The temp file is removed if anything fails."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(text, encoding=encoding)
-    os.replace(tmp, path)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding=encoding, dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False,
+    ) as tmp:
+        tmp_path = Path(tmp.name)
+        try:
+            tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        except BaseException:
+            tmp.close()
+            tmp_path.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _sidecar_file_count(path: Path) -> int | None:
+    """Number of file entries in a sidecar document, or None when the file is
+    missing/unparseable/not a sidecar-shaped object."""
+    try:
+        files = json.loads(path.read_text(encoding="utf-8")).get("files")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+        return None
+    return len(files) if isinstance(files, list) else None
 
 
 def write_files_sidecar(path: Path, doc: dict) -> Path | None:
-    """Writes the cumulative files_out sidecar atomically. A readable
-    existing sidecar is first copied to `<stem>.prev.json` - the sidecar
-    cannot be rebuilt from the archive, so one generation of backup is kept
-    (an unreadable existing file is not copied over a good .prev). Returns
-    the .prev path when one was written."""
+    """Writes the cumulative files_out sidecar atomically. The sidecar cannot
+    be rebuilt from the archive, so a readable existing sidecar is first
+    copied to `<stem>.prev.json` - but only when it has at least as many file
+    entries as the existing `.prev` (or `.prev` is missing/unreadable), so a
+    shrunken or truncated sidecar never overwrites the better backup; a
+    warning names both counts when `.prev` is left alone. Returns the .prev
+    path when it was refreshed."""
     prev = None
-    if path.exists():
-        try:
-            json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            pass
+    current = _sidecar_file_count(path) if path.exists() else None
+    if current is not None:
+        prev_path = path.with_name(f"{path.stem}.prev{path.suffix}")
+        prev_count = _sidecar_file_count(prev_path) if prev_path.exists() else None
+        if prev_count is None or current >= prev_count:
+            atomic_write_text(prev_path, path.read_text(encoding="utf-8"))
+            prev = prev_path
         else:
-            prev = path.with_name(f"{path.stem}.prev{path.suffix}")
-            atomic_write_text(prev, path.read_text(encoding="utf-8"))
+            print(
+                f"export digest: keeping {prev_path.name} ({prev_count} files): current sidecar "
+                f"{path.name} has only {current} files",
+                file=sys.stderr,
+            )
     atomic_write_text(path, json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
     return prev
 

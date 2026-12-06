@@ -9,6 +9,10 @@ Digests: group = (prefix, report_month); report_month is absent for a
 non-split dated digest such as f3-dm-digest-{as_of}. Keep the newest VALID
 snapshot plus every snapshot whose as_of is within KEEP_RECENT_DAYS of today
 (a short grace window so a bad nightly run can be compared/rolled back).
+A newest snapshot whose export_scope.from is after the 1st of its report
+month is partial (a window that started mid-month) and must not supersede an
+older complete one, so the newest snapshot that covers the whole month is
+kept as well. Unreadable coverage counts as complete.
 Both the old `{prefix}-digest-{as_of}-{month}` and the new
 `{prefix}-digest-{month}.{as_of}` names are grouped together, so pruning is
 safe in the middle of the rename migration.
@@ -80,18 +84,29 @@ class PrunePlan:
     gaps: list[str] = field(default_factory=list)       # as_of months with files but no valid keeper
 
 
-def is_valid_snapshot(path: Path) -> bool:
+def inspect_snapshot(path: Path) -> Optional[Optional[str]]:
+    """One parse per file: None when the file is not a JSON object; else the
+    digest's export_scope.from date string (None when absent/unbounded)."""
     try:
-        return isinstance(json.loads(path.read_text()), dict)
+        doc = json.loads(path.read_text())
     except (OSError, ValueError):
-        return False
+        return None
+    if not isinstance(doc, dict):
+        return None
+    scope = doc.get("export_scope")
+    frm = scope.get("from") if isinstance(scope, dict) else None
+    return frm if isinstance(frm, str) else ""   # "" = valid, coverage unknown/unbounded
+
+
+def is_valid_snapshot(path: Path) -> bool:
+    return inspect_snapshot(path) is not None
 
 
 def plan_prune(
     files: list[Path],
     today: date,
     include_files: bool = False,
-    validate: Callable[[Path], bool] = is_valid_snapshot,
+    inspect: Callable[[Path], Optional[str]] = inspect_snapshot,
 ) -> PrunePlan:
     plan = PrunePlan()
     groups: dict[tuple, list[tuple[Parsed, Path]]] = {}
@@ -104,23 +119,29 @@ def plan_prune(
             continue
         groups.setdefault((parsed.prefix, parsed.kind, parsed.report_month), []).append((parsed, path))
 
-    valid_cache: dict[Path, bool] = {}
+    inspected: dict[Path, Optional[str]] = {}
 
     def is_valid(path: Path) -> bool:
-        if path not in valid_cache:
-            valid_cache[path] = validate(path)
-            if not valid_cache[path]:
+        if path not in inspected:
+            inspected[path] = inspect(path)
+            if inspected[path] is None:
                 plan.invalid.append(path)
                 keep(path, "invalid-untouched")
-        return valid_cache[path]
+        return inspected[path] is not None
+
+    def is_complete(parsed: Parsed, path: Path) -> bool:
+        """Covers the whole report month (coverage unreadable counts as complete)."""
+        frm = inspected[path]
+        return parsed.report_month is None or not frm or frm <= f"{parsed.report_month}-01"
 
     def keep(path: Path, reason: str) -> None:
         plan.keep.setdefault(path, []).append(reason)
 
     def fixed_ok(prefix: str, kind: str) -> bool:
         name = f"{prefix}-{kind}.json"
-        return name in present and validate(fixed_paths[name])
+        return name in present and is_valid(fixed_paths[name])
 
+    no_fixed: list[str] = []
     for (prefix, kind, report_month), members in sorted(groups.items(), key=lambda kv: str(kv[0])):
         label = f"{prefix} {kind}" + (f" {report_month}" if report_month else "")
         members.sort(key=lambda c: (c[0].as_of, c[1].name))
@@ -131,7 +152,7 @@ def plan_prune(
             if fixed_ok(prefix, kind):
                 plan.delete.extend(path for _, path in members if is_valid(path))
             else:
-                plan.notes.append(f"{label}: fixed {prefix}-{kind}.json missing or unreadable; dated snapshots kept")
+                no_fixed.append(f"{prefix}-{kind}")
                 for _, path in members:
                     keep(path, "no-fixed-file")
             continue
@@ -146,12 +167,21 @@ def plan_prune(
                 keep(path, "gap")
             continue
         keep(newest[1], "newest")
+        if not is_complete(*newest):
+            full = next((c for c in reversed(members) if is_valid(c[1]) and is_complete(*c)), None)
+            if full:
+                keep(full[1], "newest-complete")
 
         for _, path in members:
             # An unreadable file is never deleted, even when superseded.
             if path not in plan.keep and is_valid(path):
                 plan.delete.append(path)
 
+    if no_fixed:
+        plan.notes.append(
+            f"{len(no_fixed)} users/files families have no fixed file yet (dated snapshots kept): "
+            + ", ".join(sorted(no_fixed))
+        )
     return plan
 
 

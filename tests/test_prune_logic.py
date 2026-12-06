@@ -5,6 +5,7 @@ today is pinned to 2026-11-20 unless a test says otherwise; the recent
 window is as_of >= 2026-11-06 (14 days).
 """
 import argparse
+import json
 from datetime import date
 from pathlib import Path
 
@@ -96,6 +97,39 @@ def test_dm_digest_without_report_month_keeps_newest_plus_recent(tmp_path):
     for d in ("2026-09-05", "2026-09-09", "2026-11-10", "2026-11-19"):
         (tmp_path / f"f3-dm-digest-{d}.json").write_text("{}")
     assert _names(_plan(tmp_path).delete) == ["f3-dm-digest-2026-09-05.json", "f3-dm-digest-2026-09-09.json"]
+
+
+# ---- partial newest must not supersede a complete older snapshot -----------
+
+def _scoped(tmp_path, as_of, frm, month="2026-05"):
+    return _digest(tmp_path, as_of, month=month, content=json.dumps({"export_scope": {"from": frm, "month": month}}))
+
+
+def test_partial_newest_keeps_older_complete_snapshot(tmp_path):
+    _scoped(tmp_path, "2026-08-10", "2026-05-01")    # complete, older
+    _scoped(tmp_path, "2026-08-11", "2026-05-01")    # complete, second
+    _scoped(tmp_path, "2026-08-19", "2026-05-12")    # newest but window started mid-month
+    plan = _plan(tmp_path)
+    assert _names(plan.delete) == ["f3-dev-digest-2026-08-10-2026-05.json"]
+    assert plan.keep[tmp_path / "f3-dev-digest-2026-08-11-2026-05.json"] == ["newest-complete"]
+
+
+def test_complete_newest_supersedes_older_as_before(tmp_path):
+    _scoped(tmp_path, "2026-08-10", "2026-05-01")
+    _scoped(tmp_path, "2026-08-19", "2026-04-20")    # window started before the month: complete
+    assert _names(_plan(tmp_path).delete) == ["f3-dev-digest-2026-08-10-2026-05.json"]
+
+
+def test_unreadable_or_unbounded_coverage_counts_as_complete(tmp_path):
+    _digest(tmp_path, "2026-08-10")                  # "{}" - no export_scope
+    _scoped(tmp_path, "2026-08-19", None)            # null from = unbounded
+    assert _names(_plan(tmp_path).delete) == ["f3-dev-digest-2026-08-10-2026-05.json"]
+
+
+def test_all_partial_keeps_only_newest(tmp_path):
+    _scoped(tmp_path, "2026-08-10", "2026-05-09")
+    _scoped(tmp_path, "2026-08-19", "2026-05-12")
+    assert _names(_plan(tmp_path).delete) == ["f3-dev-digest-2026-08-10-2026-05.json"]
 
 
 # ---- users: fixed file supersedes dated snapshots -----------------------------
@@ -223,3 +257,11 @@ def test_cli_registered_under_export_group():
     from slackbackup import cli
     args = cli.build_parser().parse_args(["export", "prune", "--apply", "--today", "2026-11-20"])
     assert args.handler is export._prune and args.apply is True
+
+
+def test_missing_fixed_files_produce_one_summary_note(tmp_path):
+    for prefix in ("f3-dev", "f3-plateau", "f3-nation"):
+        (tmp_path / f"{prefix}-users-2026-08-17.json").write_text("{}")
+    plan = _plan(tmp_path)
+    assert plan.delete == [] and len(plan.notes) == 1
+    assert "3 users/files families" in plan.notes[0] and "f3-dev-users" in plan.notes[0]
