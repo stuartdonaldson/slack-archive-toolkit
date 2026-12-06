@@ -10,8 +10,12 @@ For f3-pugetsound the literal files `f3-pugetsound-users-{month}.json` and
 every nightly run) are the newest and become the fixed names. Older dated
 users/files snapshots are left in place for `export prune` to clear. A
 target that already exists is never overwritten (the source is left and
-reported). Stray names this script does not recognise, such as
-f3-dm-digest-f3nation-2026-09-05.json, are reported and never touched.
+reported). Every non-directory file the script neither renames nor
+recognises as current-scheme (new-scheme digest, dated non-split digest,
+fixed users/files/.prev) is reported as STRAY and never touched, e.g.
+f3-dm-digest-f3nation-2026-09-05.json and f3-pugetsound-users-2026-08.json.
+A literal `-{month}.json` file that is not chosen as newest is reported as
+LEFTOVER.
 
 Only the exports folder is touched; ~/slack-backups is never involved.
 Dry run by default.
@@ -59,22 +63,28 @@ def plan_migration(files: list[Path]) -> tuple[list[tuple[Path, Path]], list[str
             # Newest by construction: the old job rewrote it every night.
             mtime = date.fromtimestamp(f.stat().st_mtime)
             snapshots.setdefault((m["prefix"], m["kind"]), []).append((mtime, f))
-        elif parsed is None and f.name != "llm-context" and f.name.endswith(".json") \
-                and re.search(r"-(digest|users|files)-", f.name) and not _is_new_or_fixed(f.name):
+        elif not _is_current_scheme(f.name, parsed):
             notes.append(f"STRAY (unrecognised, not touched): {f.name}")
 
     for (prefix, kind), cands in sorted(snapshots.items()):
         # A literal-{month} file wins ties against a dated snapshot of the same day.
         cands.sort(key=lambda c: (c[0], "{month}" in c[1].name))
         add(cands[-1][1], cands[-1][1].with_name(f"{prefix}-{kind}.json"))
+        for _, other in cands[:-1]:
+            if _LITERAL_MONTH_RE.match(other.name):
+                notes.append(f"LEFTOVER (literal {{month}} file not chosen as newest, not touched): {other.name}")
     return renames, notes
 
 
-def _is_new_or_fixed(name: str) -> bool:
-    """Names already in the target scheme (or its .prev) are not strays."""
-    if prune_logic._NEW_DIGEST_RE.match(name):
+def _is_current_scheme(name: str, parsed) -> bool:
+    """True for a name this script need not report: a new-scheme digest, a
+    dated non-split digest (e.g. f3-dm-digest-{as_of}.json), or a fixed
+    users/files/.prev file. Everything else it neither renames nor
+    recognises is a STRAY - e.g. f3-dm-digest-f3nation-2026-09-05.json,
+    whose `f3nation` makes it match no job's naming."""
+    if parsed is not None and parsed.kind == "digest":
         return True
-    return bool(prune_logic._FIXED_RE.match(name))
+    return bool(prune_logic._NEW_DIGEST_RE.match(name) or prune_logic._FIXED_RE.match(name))
 
 
 def main(argv: list[str] | None = None) -> int:

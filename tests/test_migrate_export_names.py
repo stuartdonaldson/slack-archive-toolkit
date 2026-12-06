@@ -78,3 +78,25 @@ def test_prefixes_are_independent(tmp_path):
     _touch(tmp_path, "f3-dev-users-2026-08-19.json", "f3-plateau-users-2026-08-17.json")
     renames, _ = migrate.plan_migration(sorted(tmp_path.iterdir()))
     assert sorted(d.name for _, d in renames) == ["f3-dev-users.json", "f3-plateau-users.json"]
+
+
+def test_literal_month_file_not_chosen_as_newest_is_reported_leftover(tmp_path):
+    _touch(tmp_path, "f3-pugetsound-users-{month}.json", "f3-pugetsound-users-2099-01-01.json")
+    renames, notes = migrate.plan_migration(sorted(tmp_path.iterdir()))
+    assert [d.name for _, d in renames] == ["f3-pugetsound-users.json"]
+    assert any(n.startswith("LEFTOVER") and "f3-pugetsound-users-{month}.json" in n for n in notes)
+
+
+def test_current_scheme_and_non_split_dated_digest_are_not_strays(tmp_path):
+    _touch(tmp_path, "f3-dev-digest-2026-05.2026-08-17.json", "f3-dm-digest-2026-09-05.json",
+           "f3-dev-users.json", "f3-dev-files.json", "f3-dev-files.prev.json")
+    assert migrate.plan_migration(sorted(tmp_path.iterdir())) == ([], [])
+
+
+def test_any_unrecognised_file_is_a_stray(tmp_path):
+    _touch(tmp_path, "notes.txt", "f3-dm-digest-f3nation-2026-09-05.json")
+    _, notes = migrate.plan_migration(sorted(tmp_path.iterdir()))
+    assert sorted(notes) == [
+        "STRAY (unrecognised, not touched): f3-dm-digest-f3nation-2026-09-05.json",
+        "STRAY (unrecognised, not touched): notes.txt",
+    ]

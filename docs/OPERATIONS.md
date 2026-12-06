@@ -305,13 +305,21 @@ free-plan workspaces (~90 days of history), so older months are final. `export d
 month once (paid-workspace exception, or after a schema change). `load_job` rejects `{month}` or any other
 placeholder in `users_out`/`files_out`.
 
-To move an existing `~/slack-exports` to this scheme:
+**Cutover (ordered; sat-3to).** The new `load_job` rejects `{month}` in `users_out`/`files_out`, and the live
+`jobs/f3-pugetsound.json` has exactly that. **Pulling this code without swapping the job files makes the
+f3-pugetsound job fail** (it is skipped with a "unsupported placeholder" error; the other jobs would still run but
+write the old names). So do these in order:
 
-1. `uv run python scripts/migrate-export-names.py` - dry run; review the renames and the `STRAY` notes.
-2. Stop/avoid the nightly run (or run between runs), then `uv run python scripts/migrate-export-names.py --apply`.
-   It renames the old `{as_of}-{month}` digests, and the newest users/files snapshot per prefix (for
-   `f3-pugetsound`, the literal `...-users-{month}.json` / `...-files-{month}.json`) to the fixed names. It never
-   overwrites an existing target and never deletes. Strays such as `f3-dm-digest-f3nation-2026-09-05.json` and the
-   old month-named `f3-pugetsound-{users,files}-2026-08.json` are reported only; remove by hand if unwanted.
-3. Swap in the new job files (jobs/*.json), then run `./slackbackup export prune` (dry run) and `--apply`. Add
-   `--include-files` once to clear old dated `-files-{as_of}` snapshots after confirming each fixed sidecar exists.
+1. Make sure no nightly run is in flight (and none is due until step 4 finishes).
+2. Merge/pull the code.
+3. Swap the job files in `jobs/*.json` for the new ones (fixed `users_out`/`files_out`, `{month}.{as_of}` digest
+   `out`, `"months": N`; see the table above and docs/DESIGN-export.md §Report jobs). `jobs/` is gitignored, so this is a
+   manual edit.
+4. `uv run python scripts/migrate-export-names.py` (dry run: review the renames, `STRAY` and `LEFTOVER` lines), then
+   `uv run python scripts/migrate-export-names.py --apply`. It renames the old `{as_of}-{month}` digests and the
+   newest users/files snapshot per prefix (for `f3-pugetsound`, the literal `...-users-{month}.json` /
+   `...-files-{month}.json`) to the fixed names. It never overwrites an existing target and never deletes. Strays
+   (e.g. `f3-dm-digest-f3nation-2026-09-05.json`, the old month-named `f3-pugetsound-{users,files}-2026-08.json`)
+   are only reported; remove by hand if unwanted.
+5. `./slackbackup export prune` (dry run), then `./slackbackup export prune --apply`. Add `--include-files` once to
+   clear old dated `-files-{as_of}` snapshots after confirming each fixed sidecar exists.

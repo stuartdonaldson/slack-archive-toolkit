@@ -1022,7 +1022,9 @@ delete) enforces that; the nightly script runs `export prune --apply` after the 
 
 - **Digests**: group = (prefix, report month); a non-split dated digest such as
   `f3-dm-digest-{as_of}` is a group with no month. Keep the newest *valid* snapshot plus every
-  snapshot with as_of within 14 days of today; delete the rest. Both digest naming schemes
+  snapshot with as_of within 14 days of today; delete the rest. A newest snapshot that is partial
+  (`export_scope.from` later than the 1st of its report month) must not supersede a complete one, so
+  the newest snapshot covering the whole month is kept too; unreadable coverage counts as complete. Both digest naming schemes
   (`{prefix}-digest-{as_of}-{month}` and `{prefix}-digest-{month}.{as_of}`) are grouped together, so
   pruning is safe mid-migration.
 - **Users**: dated `{prefix}-users-{as_of}.json` snapshots are deleted once the fixed
@@ -1036,5 +1038,7 @@ delete) enforces that; the nightly script runs `export prune --apply` after the 
   Re-running is a no-op. `llm-context/`, placeholder-named files such as `{month}` and any
   unrecognised name are never touched.
 - **One-time migration**: `scripts/migrate-export-names.py` renames the old
-  `{as_of}-{month}` digests and the newest users/files snapshots to the new names (see
-  docs/OPERATIONS.md §Pruning old export snapshots).
+  `{as_of}-{month}` digests and the newest users/files snapshots to the new names, and reports any file it
+  neither renames nor recognises as `STRAY` (see docs/OPERATIONS.md §Job output naming and the one-time
+  migration for the ordered cutover). `export prune` prints one summary note, not one per prefix, for users/files
+  families that have no fixed file yet.
