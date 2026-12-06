@@ -100,3 +100,10 @@ def test_any_unrecognised_file_is_a_stray(tmp_path):
         "STRAY (unrecognised, not touched): f3-dm-digest-f3nation-2026-09-05.json",
         "STRAY (unrecognised, not touched): notes.txt",
     ]
+
+
+def test_previous_subdirectory_is_ignored(tmp_path):
+    _touch(tmp_path, "f3-dev-digest-2026-05.2026-08-19.json")
+    (tmp_path / "previous").mkdir()
+    (tmp_path / "previous" / "f3-dev-digest-2026-08-17-2026-05.json").write_text("{}")
+    assert migrate.plan_migration(sorted(tmp_path.iterdir())) == ([], [])

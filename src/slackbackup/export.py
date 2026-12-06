@@ -186,14 +186,14 @@ def register(groups: argparse._SubParsersAction) -> None:
         help="thin out old export snapshots (daily last week, weekly last month, monthly before that)",
         epilog=(
             "Example:\n  ./slackbackup export prune            # dry run: list what would be deleted\n"
-            "  ./slackbackup export prune --apply    # delete\n"
+            "  ./slackbackup export prune --apply    # delete/move\n"
             "Digest and users snapshots only; files sidecars are cumulative and skipped unless --include-files."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p_prune.add_argument("--exports-dir", default=str(DEFAULT_EXPORTS_DIR), help=f"defaults to {DEFAULT_EXPORTS_DIR}")
     p_prune.add_argument("--today", default=None, help="YYYY-MM-DD; defaults to today (for testing)")
-    p_prune.add_argument("--apply", action="store_true", help="actually delete (default: dry run)")
+    p_prune.add_argument("--apply", action="store_true", help="actually delete and move (default: dry run)")
     p_prune.add_argument("--include-files", action="store_true", help="also delete old dated -files-{as_of} snapshots (only when the fixed -files.json sidecar exists and parses; the sidecar and its .prev are never touched)")
     p_prune.set_defaults(handler=_prune)
 
@@ -407,7 +407,7 @@ def _prune(args: argparse.Namespace) -> int:
     exports_dir = Path(args.exports_dir).expanduser()
     today = date.fromisoformat(args.today) if args.today else date.today()
     plan = prune_logic.plan_prune(
-        sorted(exports_dir.iterdir()), today=today, include_files=args.include_files,
+        prune_logic.list_files(exports_dir), today=today, include_files=args.include_files,
     )
 
     for msg in plan.notes:
@@ -419,15 +419,19 @@ def _prune(args: argparse.Namespace) -> int:
     for path in plan.delete:
         print(f"export prune: {'delete' if args.apply else 'would delete'}: {path.name}", file=sys.stderr)
 
+    for src, dst in plan.move:
+        where = lambda p: prune_logic.PREVIOUS_DIR + "/" if p.parent.name == prune_logic.PREVIOUS_DIR else "./"
+        print(f"export prune: {'move' if args.apply else 'would move'}: {where(src)}{src.name} -> {where(dst)}{dst.name}", file=sys.stderr)
+
     print(
-        f"export prune: keep {len(plan.keep)}, delete {len(plan.delete)}, "
+        f"export prune: keep {len(plan.keep)}, delete {len(plan.delete)}, move {len(plan.move)}, "
         f"skipped {len(plan.skipped)}, invalid {len(plan.invalid)}, gaps {len(plan.gaps)}",
         file=sys.stderr,
     )
     if args.apply:
         prune_logic.apply_plan(plan)
     else:
-        print("export prune: dry run - pass --apply to delete", file=sys.stderr)
+        print("export prune: dry run - pass --apply to delete/move", file=sys.stderr)
     return 1 if plan.gaps else 0
 
 

@@ -17,6 +17,16 @@ Both the old `{prefix}-digest-{as_of}-{month}` and the new
 `{prefix}-digest-{month}.{as_of}` names are grouped together, so pruning is
 safe in the middle of the rename migration.
 
+Layout (Option A): the exports folder top level is the upload set, so it holds
+exactly one digest per group - the newest. A superseded snapshot still inside
+the recent window is MOVED to `previous/` (same name; rollback only, never
+uploaded) instead of staying beside it; past the window it is deleted. When the
+newest is partial, the newest complete snapshot stays at top level too: neither
+alone covers the report month (the partial one lacks its start, the complete
+one lacks its end), so both are read. previous/ is scanned as well, so a file
+that is really the newest is moved back up and a second run changes nothing.
+Only digests are moved; users/files snapshots are never placed in previous/.
+
 Users: the fixed `{prefix}-users.json` is the live file; dated
 `{prefix}-users-{as_of}.json` snapshots are deletable once it exists and
 parses, otherwise left alone.
@@ -39,6 +49,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 KEEP_RECENT_DAYS = 14
+PREVIOUS_DIR = "previous"
 
 _DATE = r"(?P<d>\d{4}-\d{2}-\d{2})"
 _MONTH = r"(?P<m>\d{4}-\d{2})"
@@ -78,6 +89,7 @@ def parse_name(name: str) -> Optional[Parsed]:
 class PrunePlan:
     keep: dict[Path, list[str]] = field(default_factory=dict)  # path -> reasons
     delete: list[Path] = field(default_factory=list)
+    move: list[tuple[Path, Path]] = field(default_factory=list)  # (src, dst): into or out of previous/
     skipped: list[Path] = field(default_factory=list)   # not a pruned family; never touched
     invalid: list[Path] = field(default_factory=list)   # failed validation; never deleted
     notes: list[str] = field(default_factory=list)      # informational (dated snapshots kept: no fixed file yet)
@@ -102,6 +114,23 @@ def is_valid_snapshot(path: Path) -> bool:
     return inspect_snapshot(path) is not None
 
 
+def list_files(exports_dir: Path) -> list[Path]:
+    """Top-level entries plus the contents of previous/ (if present)."""
+    files = sorted(exports_dir.iterdir())
+    prev = exports_dir / PREVIOUS_DIR
+    if prev.is_dir():
+        files += sorted(prev.iterdir())
+    return files
+
+
+def _in_previous(path: Path) -> bool:
+    return path.parent.name == PREVIOUS_DIR
+
+
+def _top_dir(path: Path) -> Path:
+    return path.parent.parent if _in_previous(path) else path.parent
+
+
 def plan_prune(
     files: list[Path],
     today: date,
@@ -110,10 +139,12 @@ def plan_prune(
 ) -> PrunePlan:
     plan = PrunePlan()
     groups: dict[tuple, list[tuple[Parsed, Path]]] = {}
-    present = {p.name for p in files if p.is_file()}
-    fixed_paths = {p.name: p for p in files if p.is_file() and _FIXED_RE.match(p.name)}
+    present = {p.name for p in files if p.is_file() and not _in_previous(p)}
+    fixed_paths = {p.name: p for p in files if p.is_file() and not _in_previous(p) and _FIXED_RE.match(p.name)}
     for path in files:
         parsed = parse_name(path.name) if path.is_file() else None
+        if parsed is not None and _in_previous(path) and parsed.kind != "digest":
+            parsed = None  # only digests live in previous/
         if parsed is None or (parsed.kind == "files" and not include_files):
             plan.skipped.append(path)
             continue
@@ -144,7 +175,8 @@ def plan_prune(
     no_fixed: list[str] = []
     for (prefix, kind, report_month), members in sorted(groups.items(), key=lambda kv: str(kv[0])):
         label = f"{prefix} {kind}" + (f" {report_month}" if report_month else "")
-        members.sort(key=lambda c: (c[0].as_of, c[1].name))
+        # A top-level copy outranks a same-dated previous/ copy as "newest".
+        members.sort(key=lambda c: (c[0].as_of, not _in_previous(c[1]), c[1].name))
 
         if kind in ("users", "files"):
             # Dated snapshots superseded by the fixed file; keep them all
@@ -157,25 +189,36 @@ def plan_prune(
                     keep(path, "no-fixed-file")
             continue
 
-        for parsed, path in members:
-            if (today - parsed.as_of).days <= KEEP_RECENT_DAYS:
-                keep(path, "recent")
         newest = next((c for c in reversed(members) if is_valid(c[1])), None)
         if newest is None:
             plan.gaps.append(f"{label}: no valid snapshot")
             for _, path in members:
                 keep(path, "gap")
             continue
+        top = {newest[1]}   # paths that belong at top level
         keep(newest[1], "newest")
         if not is_complete(*newest):
             full = next((c for c in reversed(members) if is_valid(c[1]) and is_complete(*c)), None)
             if full:
                 keep(full[1], "newest-complete")
+                top.add(full[1])
+        for parsed, path in members:
+            if (today - parsed.as_of).days <= KEEP_RECENT_DAYS:
+                keep(path, "recent")
 
         for _, path in members:
-            # An unreadable file is never deleted, even when superseded.
-            if path not in plan.keep and is_valid(path):
+            if not is_valid(path):
+                continue  # unreadable: never deleted or moved, even when superseded
+            if path not in plan.keep:
                 plan.delete.append(path)
+                continue
+            if (path in top) != _in_previous(path):
+                continue  # already where it belongs
+            dst = _top_dir(path) / (path.name if path in top else f"{PREVIOUS_DIR}/{path.name}")
+            if dst.exists():
+                plan.notes.append(f"{path.name}: not moved, {dst.parent.name}/ already has that name")
+                continue
+            plan.move.append((path, dst))
 
     if no_fixed:
         plan.notes.append(
@@ -188,4 +231,7 @@ def plan_prune(
 def apply_plan(plan: PrunePlan) -> int:
     for path in plan.delete:
         path.unlink()
-    return len(plan.delete)
+    for src, dst in plan.move:
+        dst.parent.mkdir(exist_ok=True)
+        src.rename(dst)
+    return len(plan.delete) + len(plan.move)

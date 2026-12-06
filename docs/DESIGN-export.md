@@ -11,7 +11,7 @@ modifies the archive or makes a Slack API call; all three are implemented in
 | `export monthly` | §Monthly Export | One channel, bounded date range, sealed/idempotent per-month files |
 | `export digest` | §Digest Export | Many workspaces, trailing 180 days by default (or a different N), one merged chronological document |
 | `export users` | §User Profiles Export | Full per-workspace user roster, not just digest posters |
-| `export prune` | §Snapshot Retention | Thins `~/slack-exports` to the newest digest per (prefix, report month) plus the last 14 days; clears dated users/files snapshots superseded by the fixed names |
+| `export prune` | §Snapshot Retention | Thins `~/slack-exports` to one top-level digest per (prefix, report month), moves rollback copies from the last 14 days to `previous/`; clears dated users/files snapshots superseded by the fixed names |
 
 A digest run driven by a report job (`--jobs`) can additionally emit two companion documents
 alongside its digest: a user roster (`users_out`) and the **`files_out` sidecar** that, since
@@ -1024,7 +1024,17 @@ delete) enforces that; the nightly script runs `export prune --apply` after the 
   `f3-dm-digest-{as_of}` is a group with no month. Keep the newest *valid* snapshot plus every
   snapshot with as_of within 14 days of today; delete the rest. A newest snapshot that is partial
   (`export_scope.from` later than the 1st of its report month) must not supersede a complete one, so
-  the newest snapshot covering the whole month is kept too; unreadable coverage counts as complete. Both digest naming schemes
+  the newest snapshot covering the whole month is kept too; unreadable coverage counts as complete.
+  **Layout**: the top level is the upload set and holds exactly one digest per group, the newest. A
+  kept-but-superseded snapshot (inside the 14-day window) is *moved* to `<exports_dir>/previous/`
+  (same filename; rollback only, not for upload) rather than left beside it; one past the window is
+  deleted, in `previous/` as elsewhere. Exception: when the newest is partial, the newest complete
+  snapshot also stays at top level, because neither covers the month alone (the partial one lacks
+  its start, the complete one its end). `previous/` is scanned too, so a file there that is really
+  the newest is moved back up; a move never overwrites an existing target (noted, left in place).
+  Only digests are moved; users/files snapshots are never placed in `previous/`. The exporter and
+  `scripts/migrate-export-names.py` only read and write the top level and ignore `previous/`.
+  Dry run prints `would move`/`would delete`; the summary line counts `move N`. Both digest naming schemes
   (`{prefix}-digest-{as_of}-{month}` and `{prefix}-digest-{month}.{as_of}`) are grouped together, so
   pruning is safe mid-migration.
 - **Users**: dated `{prefix}-users-{as_of}.json` snapshots are deleted once the fixed

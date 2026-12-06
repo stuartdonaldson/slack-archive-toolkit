@@ -265,3 +265,104 @@ def test_missing_fixed_files_produce_one_summary_note(tmp_path):
     plan = _plan(tmp_path)
     assert plan.delete == [] and len(plan.notes) == 1
     assert "3 users/files families" in plan.notes[0] and "f3-dev-users" in plan.notes[0]
+
+
+# ---- previous/ rollback folder (top level = upload set) ------------------------
+
+def _plan_all(tmp_path, **kw):
+    kw.setdefault("today", TODAY)
+    return prune_logic.plan_prune(prune_logic.list_files(tmp_path), **kw)
+
+
+def _prev_digest(tmp_path, as_of, month="2026-05", prefix="f3-dev", content="{}"):
+    d = tmp_path / "previous"
+    d.mkdir(exist_ok=True)
+    p = d / f"{prefix}-digest-{month}.{as_of}.json"
+    p.write_text(content)
+    return p
+
+
+def _tree(tmp_path):
+    return sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file())
+
+
+def test_recent_superseded_moves_to_previous_and_old_is_deleted(tmp_path):
+    for d in ("2026-10-01", "2026-11-05", "2026-11-12", "2026-11-19"):
+        _digest(tmp_path, d)
+    plan = _plan_all(tmp_path)
+    assert _names(plan.delete) == ["f3-dev-digest-2026-10-01-2026-05.json", "f3-dev-digest-2026-11-05-2026-05.json"]
+    assert [(s.name, d.parent.name) for s, d in plan.move] == [("f3-dev-digest-2026-11-12-2026-05.json", "previous")]
+    prune_logic.apply_plan(plan)
+    assert _tree(tmp_path) == ["f3-dev-digest-2026-11-19-2026-05.json", "previous/f3-dev-digest-2026-11-12-2026-05.json"]
+
+
+def test_previous_older_than_window_is_deleted(tmp_path):
+    _digest(tmp_path, "2026-11-19")
+    _prev_digest(tmp_path, "2026-11-01")
+    plan = _plan_all(tmp_path)
+    assert [p.name for p in plan.delete] == ["f3-dev-digest-2026-05.2026-11-01.json"] and plan.move == []
+
+
+def test_newest_in_previous_is_moved_back_up(tmp_path):
+    _digest(tmp_path, "2026-11-12")
+    newer = _prev_digest(tmp_path, "2026-11-19")
+    plan = _plan_all(tmp_path)
+    assert (newer, tmp_path / newer.name) in plan.move
+    assert (tmp_path / "f3-dev-digest-2026-11-12-2026-05.json", tmp_path / "previous" / "f3-dev-digest-2026-11-12-2026-05.json") in plan.move
+
+
+def test_apply_twice_is_idempotent(tmp_path):
+    for d in ("2026-10-01", "2026-11-12", "2026-11-19"):
+        _digest(tmp_path, d)
+    _prev_digest(tmp_path, "2026-11-18")
+    (tmp_path / "f3-dm-digest-2026-11-15.json").write_text("{}")
+    (tmp_path / "f3-dm-digest-2026-11-19.json").write_text("{}")
+    prune_logic.apply_plan(_plan_all(tmp_path))
+    after_first = _tree(tmp_path)
+    plan = _plan_all(tmp_path)
+    assert plan.delete == [] and plan.move == []
+    prune_logic.apply_plan(plan)
+    assert _tree(tmp_path) == after_first
+    assert "f3-dm-digest-2026-11-19.json" in after_first and "previous/f3-dm-digest-2026-11-15.json" in after_first
+
+
+def test_partial_newest_keeps_complete_one_at_top_level_too(tmp_path):
+    _scoped(tmp_path, "2026-11-12", "2026-05-01")    # complete, in window
+    _scoped(tmp_path, "2026-11-18", "2026-05-01")    # complete, in window, superseded
+    _scoped(tmp_path, "2026-11-19", "2026-05-12")    # newest, partial
+    plan = _plan_all(tmp_path)
+    assert [s.name for s, _ in plan.move] == ["f3-dev-digest-2026-11-12-2026-05.json"]
+    assert plan.delete == []
+
+
+def test_previous_non_digest_and_unknown_files_untouched(tmp_path):
+    _digest(tmp_path, "2026-11-19")
+    prev = tmp_path / "previous"
+    prev.mkdir()
+    (prev / "f3-dev-users-2026-08-01.json").write_text("{}")
+    (prev / "notes.txt").write_text("x")
+    plan = _plan_all(tmp_path)
+    assert plan.delete == [] and plan.move == []
+
+
+def test_move_never_overwrites_existing_target(tmp_path):
+    top = _digest(tmp_path, "2026-11-12")
+    (tmp_path / "previous").mkdir()
+    (tmp_path / "previous" / top.name).write_text("old")
+    _digest(tmp_path, "2026-11-19")
+    plan = _plan_all(tmp_path)
+    assert plan.move == [] and any("not moved" in n for n in plan.notes)
+
+
+def test_cli_prints_moves_and_apply_performs_them(tmp_path, capsys):
+    for d in ("2026-11-12", "2026-11-19"):
+        _digest(tmp_path, d)
+    assert export._prune(_args(tmp_path)) == 0
+    err = capsys.readouterr().err
+    assert "would move" in err and "move 1" in err and _names(tmp_path.iterdir()) == [
+        "f3-dev-digest-2026-11-12-2026-05.json", "f3-dev-digest-2026-11-19-2026-05.json"]
+    assert export._prune(_args(tmp_path, apply=True)) == 0
+    assert _tree(tmp_path) == ["f3-dev-digest-2026-11-19-2026-05.json", "previous/f3-dev-digest-2026-11-12-2026-05.json"]
+    capsys.readouterr()
+    assert export._prune(_args(tmp_path, apply=True)) == 0
+    assert "delete 0, move 0" in capsys.readouterr().err

@@ -141,7 +141,7 @@ everything to `~/slack-backups/nightly.log` and can still be run by hand. In ord
 | 5 | `./slackbackup dm register-matching '*' --dms-file dms.json` — discover/prune tracked DM conversations | Cheap member-only tier only; see `docs/DESIGN-dms.md` |
 | 6 | `./slackbackup backup run dms.json ~/slack-backups` | Same `backup_logic.run()` as step 4, pointed at `dms.json` |
 | 7 | `./slackbackup export digest --jobs jobs/*.json` — one digest (plus optional user roster and `files_out` sidecar) per report job, including `jobs/f3-dm-digest.json` | Job files are gitignored; see `docs/DESIGN-export.md` §Report jobs and `docs/DESIGN-dms.md` |
-| 7a | `./slackbackup export prune --apply` — thin `~/slack-exports` to the newest digest per report month plus the last 14 days | Non-fatal; exit code logged as `export prune exited N`; never touches `~/slack-backups`; see §Pruning old export snapshots |
+| 7a | `./slackbackup export prune --apply` — thin `~/slack-exports` to the newest digest per report month (older ones from the last 14 days go to `previous/`) | Non-fatal; exit code logged as `export prune exited N`; never touches `~/slack-backups`; see §Pruning old export snapshots |
 
 There is deliberately **no blanket `export digest` / `export users` step** any more: every real
 recipient is described by a job file in `jobs/`, and the blanket run duplicated that work at full
@@ -289,8 +289,11 @@ sidecar.
 
 `~/slack-exports` is the upload set for an LLM, so it should hold about one digest per report month per job.
 The nightly script runs `./slackbackup export prune --apply` right after the digest step (non-fatal). By hand,
-`./slackbackup export prune` is a dry run that lists what would be deleted; add `--apply` to delete.
-Retention: per (prefix, report month) the newest valid digest plus any snapshot from the last 14 days; dated
+`./slackbackup export prune` is a dry run that lists what would be deleted or moved; add `--apply` to act.
+Retention: per (prefix, report month) the newest valid digest stays at the top level (the upload set; when it is
+partial, the newest complete one stays too). Any other snapshot from the last 14 days is moved to
+`~/slack-exports/previous/` (rollback only, never upload it); older ones are deleted, in `previous/` too. A newer
+file found in `previous/` is moved back up, and re-running changes nothing. Same for the dated `f3-dm-digest-{as_of}`. Dated
 users snapshots go once the fixed `{prefix}-users.json` exists. The fixed `{prefix}-files.json` sidecar and its
 `.prev.json` are never deleted. Old dated `-files-{as_of}` snapshots are removed only by an explicit
 `export prune --apply --include-files` (not part of the nightly run), and only when the fixed sidecar parses.
@@ -321,5 +324,6 @@ write the old names). So do these in order:
    `...-files-{month}.json`) to the fixed names. It never overwrites an existing target and never deletes. Strays
    (e.g. `f3-dm-digest-f3nation-2026-09-05.json`, the old month-named `f3-pugetsound-{users,files}-2026-08.json`)
    are only reported; remove by hand if unwanted.
-5. `./slackbackup export prune` (dry run), then `./slackbackup export prune --apply`. Add `--include-files` once to
+5. `./slackbackup export prune` (dry run: lists deletes and moves), then `./slackbackup export prune --apply`. Afterwards the
+   top level of `~/slack-exports` holds one digest per month per job (select-all upload); `previous/` holds rollback copies. Add `--include-files` once to
    clear old dated `-files-{as_of}` snapshots after confirming each fixed sidecar exists.

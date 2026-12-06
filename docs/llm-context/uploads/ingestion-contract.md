@@ -23,6 +23,10 @@ Treat these schemas as the authoritative structure. Do not assume fields or beha
 
 Use only the available uploaded or Project knowledge files unless outside information is explicitly requested.
 
+### Which files to upload
+
+The top level of the exports folder is the upload set: one digest per report month per job, plus the fixed users and files sidecars. The `previous/` subfolder holds rollback copies of recent superseded digests; it is not part of the upload set and must not be uploaded (it would duplicate months with stale content). The one exception at top level: if a month has two digests, the newer is partial (its window began mid-month) and the other is the complete one; read both and use the `export_scope` of each.
+
 ### Knowledge refresh and supersession
 
 Digest, sidecar, profile, and augmentation artifacts may be retained as Project knowledge and refreshed independently. Determine freshness from each artifact's own coverage range, generation timestamp, or `collected:` date; do not assume they share one export run.
