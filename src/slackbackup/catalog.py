@@ -74,8 +74,9 @@ def register(groups: argparse._SubParsersAction) -> None:
         epilog=(
             "Example:\n  ./slackbackup catalog rebuild-membership f3pugetsound f3seattle\n"
             "One-off repair (sat-55f): the fast tier only ever promotes channels to member,\n"
-            "so wrongly-promoted flags never heal on their own. One cheap member-only API\n"
-            "call per workspace; refuses (catalog unchanged) if the listing comes back empty."
+            "so wrongly-promoted flags never heal on their own. Two cheap member-only API\n"
+            "calls per workspace; refuses (catalog unchanged) if there is no catalog yet or\n"
+            "the listings are empty or disagree. Don't run during a nightly backup (no lock)."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

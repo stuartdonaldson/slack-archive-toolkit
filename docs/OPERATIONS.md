@@ -220,8 +220,10 @@ listing per workspace:
 ./slackbackup catalog rebuild-membership <workspace> [<workspace> ...]
 ```
 
-Cheap (one member-only API call each); prints `members <before> -> <after>`. It refuses, leaving
-the catalog unchanged, if a listing comes back empty.
+Cheap (two member-only API calls each); prints `members <before> -> <after>`. It refuses, leaving
+the catalog unchanged, if the workspace has no catalog yet or the two listings are empty or
+disagree (a truncated read would otherwise demote real members). It takes no lock: don't run it
+while a nightly backup is running.
 
 ### Stopping an in-progress run
 

@@ -431,3 +431,28 @@ def test_rebuild_membership_refuses_empty_listing_and_leaves_catalog_unchanged(t
     with pytest.raises(RuntimeError):
         catalog_logic.rebuild_membership("f3test", cache_dir=tmp_path)
     assert catalog_logic.load(tmp_path, "f3test") == original
+
+
+def test_rebuild_membership_refuses_when_listings_disagree(tmp_path, monkeypatch):
+    import pytest
+
+    _poisoned_catalog(tmp_path)
+    original = catalog_logic.load(tmp_path, "f3test")
+    listings = iter([[CH1, CH2], [CH1]])  # second read truncated
+    monkeypatch.setattr(catalog_logic.slackdump, "select_workspace_or_die", lambda ws: None)
+    monkeypatch.setattr(catalog_logic.slackdump, "list_channels", lambda member_only: next(listings))
+
+    with pytest.raises(RuntimeError):
+        catalog_logic.rebuild_membership("f3test", cache_dir=tmp_path)
+    assert catalog_logic.load(tmp_path, "f3test") == original
+
+
+def test_rebuild_membership_refuses_missing_catalog_and_writes_nothing(tmp_path, monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(catalog_logic.slackdump, "select_workspace_or_die", lambda ws: None)
+    monkeypatch.setattr(catalog_logic.slackdump, "list_channels", lambda member_only: [CH1])
+
+    with pytest.raises(RuntimeError):
+        catalog_logic.rebuild_membership("f3typo", cache_dir=tmp_path)
+    assert not list(tmp_path.iterdir())

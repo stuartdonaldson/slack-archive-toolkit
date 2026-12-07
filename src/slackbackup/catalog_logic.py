@@ -226,30 +226,39 @@ def rebuild_membership(
     workspace: str, cache_dir: Path = DEFAULT_CACHE_DIR, now: float | None = None
 ) -> tuple[int, int]:
     """One-off repair (sat-55f): recompute every cached channel's member flag
-    from a single fresh member-only listing. The normal fast tier only ever
-    promotes (merge_fast never demotes), so member flags wrongly set to True -
-    e.g. by slackdump serving a cached full listing to a -member-only call -
-    never heal on their own. Listed channels are merged in place (cadence
-    state kept) as member=True; every other cached channel becomes
-    member=False. Refuses on an empty listing rather than demoting
-    everything. Returns (member count before, member count after)."""
+    from fresh member-only listings. The normal fast tier only ever promotes
+    (merge_fast never demotes), so member flags wrongly set to True - e.g. by
+    slackdump serving a cached full listing to a -member-only call - never
+    heal on their own. Listed channels are merged in place (cadence state
+    kept) as member=True; every other cached channel becomes member=False.
+
+    Demotion is destructive, so the listing must be trustworthy: requires an
+    existing catalog (a typo'd workspace must not create a stray file), and
+    takes two listings, refusing unless both are non-empty with identical id
+    sets - a truncated read (sat-dnr) would otherwise demote real members.
+    The < 50% truncation guard can't be used here: its baseline is the
+    inflated member count this repairs. No lock - do not run during a
+    nightly backup. Returns (member count before, member count after)."""
+    if not _catalog_path(cache_dir, workspace).exists():
+        raise RuntimeError(f"rebuild-membership: no catalog for '{workspace}' in {cache_dir}")
     data = load(cache_dir, workspace)
     before = sum(1 for ch in data["channels"].values() if ch["member"])
     slackdump.select_workspace_or_die(workspace)
     channels = slackdump.list_channels(member_only=True)
-    if not channels:
-        raise RuntimeError(
-            f"rebuild-membership: member-only listing for '{workspace}' returned no "
-            "channels - refusing to demote every channel; catalog left unchanged"
-        )
+    check = slackdump.list_channels(member_only=True)
     listed = {ch["id"] for ch in channels}
+    if not listed or listed != {ch["id"] for ch in check}:
+        raise RuntimeError(
+            f"rebuild-membership: member-only listings for '{workspace}' were empty or "
+            f"disagreed ({len(listed)} vs {len(check)} channels) - catalog left unchanged"
+        )
     for cid, ch in data["channels"].items():
         if cid not in listed:
             ch["member"] = False
     data = merge_fast(data, channels)
     data["fast_refreshed_at"] = time.time() if now is None else now
     save(cache_dir, workspace, data)
-    return before, len(listed)
+    return before, sum(1 for ch in data["channels"].values() if ch["member"])
 
 
 _CHANNEL_ID_RE = re.compile(r"^C[A-Z0-9]+$")
