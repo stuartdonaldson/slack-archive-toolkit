@@ -173,6 +173,17 @@ Conclusions:
   slackdump **auto-retries with the server's `retry_after` backoff** — it does not need
   custom backoff code wrapped around it, but it does mean a "full" channel listing is a
   multi-minute, occasional operation, not something to run on every backup invocation.
+- **slackdump caches the channel list per workspace, and both tiers share that one
+  cache — `-no-chan-cache` does not stop the cached read (4.4.2).** The cache file is
+  `~/.cache/slackdump/channels-<teamid>.cache`, retention 20 minutes
+  (`-chan-cache-retention`). It is not keyed by `-member-only`, so a `-member-only` call
+  followed within 20 minutes by a full call returns the member-only list, exit 0, and the
+  reverse returns the full list for a "member-only" request. Measured 2026-12-06 (sat-55f
+  (truncated full listing)): f3seattle `-member-only` then full with `-no-chan-cache`
+  gave 1 channel for both; a cold full call gave 72. **Adding `-chan-cache-retention 1ns`
+  forces a fresh API read** and restores the `-member-only` filter (1 vs 72). This
+  project's `_list_raw` in `src/slackbackup/slackdump.py` passes both flags. The
+  "intermittent truncation" in sat-dnr (truncation guard) was this same cache.
 - This is almost certainly the root cause of "registering a channel by name took a long
   time and got throttled" in past sessions: looking up a channel that's public but not
   yet joined requires the expensive un-filtered listing as a fallback, since the cheap

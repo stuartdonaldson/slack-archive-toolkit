@@ -364,3 +364,24 @@ def test_resume_rejects_unknown_thread_scan(monkeypatch, tmp_path):
 
     with pytest.raises(ValueError):
         _capture_resume_argv(monkeypatch, tmp_path, thread_scan="bogus")
+
+
+def test_list_channels_bypasses_slackdump_channel_cache_on_both_tiers(monkeypatch):
+    # sat-55f: slackdump shares one channel cache per workspace across the
+    # member-only and full tiers, and -no-chan-cache alone does not stop the
+    # cached read - only a near-zero -chan-cache-retention does.
+    seen_args = []
+
+    def fake_run(args, timeout=None):
+        seen_args.append(args)
+        return _fake_completed("[]")
+
+    monkeypatch.setattr(slackdump, "_run", fake_run)
+    slackdump.list_channels(member_only=True)
+    slackdump.list_channels(member_only=False)
+    slackdump.list_dms()
+
+    for args in seen_args:
+        i = args.index("-chan-cache-retention")
+        assert args[i + 1] == slackdump.CHAN_CACHE_BYPASS_RETENTION == "1ns"
+        assert "-no-chan-cache" in args

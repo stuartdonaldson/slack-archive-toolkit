@@ -43,6 +43,11 @@ THREAD_SCAN_MODES = (THREAD_SCAN_RECENT, THREAD_SCAN_FULL)
 STALE_THREAD_WINDOW = "p90d"
 
 
+# sat-55f: a near-zero retention makes slackdump treat its channel cache as
+# always expired, so `list channels` always hits the API. See _list_raw().
+CHAN_CACHE_BYPASS_RETENTION = "1ns"
+
+
 class SlackdumpError(RuntimeError):
     pass
 
@@ -90,20 +95,27 @@ def workspace_import(env_file: Path) -> None:
 
 def _list_raw(member_only: bool) -> list[dict]:
     """`list channels [-member-only] -format JSON`, unfiltered. Always
-    passes -no-chan-cache: slackdump's own internal channel-list cache
-    (20-minute default, shared across every workspace under the same
-    cache-dir) was observed returning another, recently-queried workspace's
-    stale result right after switching workspaces. We maintain our own
-    catalog cache already, so slackdump's internal one is pure redundant
-    risk - always disabled. Always passes -no-json so it doesn't also drop
-    a `channels-<team>.json` file into the current directory as a side
-    effect.
+    bypasses slackdump's own internal channel-list cache
+    (~/.cache/slackdump/channels-<teamid>.cache, 20-minute default): it is
+    ONE file per workspace shared by both tiers, so a -member-only call
+    followed within 20 minutes by a full call returned the member-only list
+    (and vice versa) - the sat-55f "truncated full listing" seen nightly
+    since 2026-08-10, which also promoted every channel to member=True in
+    the catalog. -no-chan-cache alone does NOT stop the cached read in
+    slackdump 4.4.2; -chan-cache-retention 1ns does (verified A/B, sat-55f).
+    Both are passed. We maintain our own catalog cache already, so
+    slackdump's internal one is pure redundant risk. Always passes -no-json
+    so it doesn't also drop a `channels-<team>.json` file into the current
+    directory as a side effect.
 
     Shared by list_channels() (which filters DMs OUT) and list_dms() (which
     filters everything else out) - one subprocess call, two views of the
     same raw listing, so neither caller pays for a second API round trip.
     """
-    args = ["list", "channels", "-format", "JSON", "-no-json", "-no-chan-cache"]
+    args = [
+        "list", "channels", "-format", "JSON", "-no-json",
+        "-no-chan-cache", "-chan-cache-retention", CHAN_CACHE_BYPASS_RETENTION,
+    ]
     if member_only:
         args.append("-member-only")
     result = _run(args)

@@ -222,6 +222,36 @@ def refresh_full(
     return data
 
 
+def rebuild_membership(
+    workspace: str, cache_dir: Path = DEFAULT_CACHE_DIR, now: float | None = None
+) -> tuple[int, int]:
+    """One-off repair (sat-55f): recompute every cached channel's member flag
+    from a single fresh member-only listing. The normal fast tier only ever
+    promotes (merge_fast never demotes), so member flags wrongly set to True -
+    e.g. by slackdump serving a cached full listing to a -member-only call -
+    never heal on their own. Listed channels are merged in place (cadence
+    state kept) as member=True; every other cached channel becomes
+    member=False. Refuses on an empty listing rather than demoting
+    everything. Returns (member count before, member count after)."""
+    data = load(cache_dir, workspace)
+    before = sum(1 for ch in data["channels"].values() if ch["member"])
+    slackdump.select_workspace_or_die(workspace)
+    channels = slackdump.list_channels(member_only=True)
+    if not channels:
+        raise RuntimeError(
+            f"rebuild-membership: member-only listing for '{workspace}' returned no "
+            "channels - refusing to demote every channel; catalog left unchanged"
+        )
+    listed = {ch["id"] for ch in channels}
+    for cid, ch in data["channels"].items():
+        if cid not in listed:
+            ch["member"] = False
+    data = merge_fast(data, channels)
+    data["fast_refreshed_at"] = time.time() if now is None else now
+    save(cache_dir, workspace, data)
+    return before, len(listed)
+
+
 _CHANNEL_ID_RE = re.compile(r"^C[A-Z0-9]+$")
 
 

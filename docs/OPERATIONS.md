@@ -209,6 +209,20 @@ To force a scan of a specific workspace immediately:
 ./slackbackup channel register <workspace> '*' --channels-file channels.json
 ```
 
+### Repairing catalog membership flags (sat-55f)
+
+The fast tier only ever promotes a channel to `member`; nothing demotes it. If member flags are
+wrong (sat-55f (truncated full listing): slackdump's shared channel cache served full listings to
+`-member-only` calls, marking every channel a member), recompute them from one fresh member-only
+listing per workspace:
+
+```bash
+./slackbackup catalog rebuild-membership <workspace> [<workspace> ...]
+```
+
+Cheap (one member-only API call each); prints `members <before> -> <after>`. It refuses, leaving
+the catalog unchanged, if a listing comes back empty.
+
 ### Stopping an in-progress run
 
 `scripts/stop-nightly-backup.sh` (bd `sat-b9b`) stops a running

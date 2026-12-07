@@ -376,3 +376,58 @@ def test_record_check_is_noop_for_unknown_channel(tmp_path):
     catalog_logic.record_check(tmp_path, "f3test", "C-unknown", "2026-07-07", "skip")
     data = catalog_logic.load(tmp_path, "f3test")
     assert "C-unknown" not in data["channels"]
+
+
+def _poisoned_catalog(tmp_path):
+    """Every channel wrongly member=True, as sat-55f's shared slackdump cache
+    left real catalogs; C3 carries cadence state."""
+    data = catalog_logic.merge_fast(_fresh(), [CH1, CH2, CH3])
+    data["channels"]["C3"].update(CADENCE_STATE)
+    catalog_logic.save(tmp_path, "f3test", data)
+
+
+def test_rebuild_membership_demotes_unlisted_and_keeps_listed(tmp_path, monkeypatch):
+    _poisoned_catalog(tmp_path)
+    monkeypatch.setattr(catalog_logic.slackdump, "select_workspace_or_die", lambda ws: None)
+    monkeypatch.setattr(catalog_logic.slackdump, "list_channels", lambda member_only: [CH1])
+
+    before, after = catalog_logic.rebuild_membership("f3test", cache_dir=tmp_path, now=5.0)
+
+    data = catalog_logic.load(tmp_path, "f3test")
+    assert (before, after) == (3, 1)
+    assert {cid: c["member"] for cid, c in data["channels"].items()} == {"C1": True, "C2": False, "C3": False}
+    assert data["fast_refreshed_at"] == 5.0
+
+
+def test_rebuild_membership_preserves_cadence_state(tmp_path, monkeypatch):
+    _poisoned_catalog(tmp_path)
+    monkeypatch.setattr(catalog_logic.slackdump, "select_workspace_or_die", lambda ws: None)
+    monkeypatch.setattr(catalog_logic.slackdump, "list_channels", lambda member_only: [CH1])
+
+    catalog_logic.rebuild_membership("f3test", cache_dir=tmp_path)
+
+    c3 = catalog_logic.load(tmp_path, "f3test")["channels"]["C3"]
+    assert {k: c3.get(k) for k in CADENCE_STATE} == CADENCE_STATE
+
+
+def test_rebuild_membership_promotes_a_listed_non_member(tmp_path, monkeypatch):
+    catalog_logic.save(tmp_path, "f3test", catalog_logic.merge_full(_fresh(), [CH3]))
+    monkeypatch.setattr(catalog_logic.slackdump, "select_workspace_or_die", lambda ws: None)
+    monkeypatch.setattr(catalog_logic.slackdump, "list_channels", lambda member_only: [CH3])
+
+    catalog_logic.rebuild_membership("f3test", cache_dir=tmp_path)
+
+    assert catalog_logic.load(tmp_path, "f3test")["channels"]["C3"]["member"] is True
+
+
+def test_rebuild_membership_refuses_empty_listing_and_leaves_catalog_unchanged(tmp_path, monkeypatch):
+    import pytest
+
+    _poisoned_catalog(tmp_path)
+    original = catalog_logic.load(tmp_path, "f3test")
+    monkeypatch.setattr(catalog_logic.slackdump, "select_workspace_or_die", lambda ws: None)
+    monkeypatch.setattr(catalog_logic.slackdump, "list_channels", lambda member_only: [])
+
+    with pytest.raises(RuntimeError):
+        catalog_logic.rebuild_membership("f3test", cache_dir=tmp_path)
+    assert catalog_logic.load(tmp_path, "f3test") == original

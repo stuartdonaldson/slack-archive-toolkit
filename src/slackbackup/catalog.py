@@ -68,6 +68,20 @@ def register(groups: argparse._SubParsersAction) -> None:
     p_list.add_argument("--topic", action="store_true", help="include the raw topic column")
     p_list.set_defaults(handler=_list)
 
+    p_rebuild = sub.add_parser(
+        "rebuild-membership",
+        help="recompute every cached channel's member flag from a fresh member-only listing",
+        epilog=(
+            "Example:\n  ./slackbackup catalog rebuild-membership f3pugetsound f3seattle\n"
+            "One-off repair (sat-55f): the fast tier only ever promotes channels to member,\n"
+            "so wrongly-promoted flags never heal on their own. One cheap member-only API\n"
+            "call per workspace; refuses (catalog unchanged) if the listing comes back empty."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_rebuild.add_argument("workspaces", nargs="+")
+    p_rebuild.set_defaults(handler=_rebuild_membership)
+
 
 def _last_posted_live(archive_root: str | None, workspace: str, channel_name: str) -> str:
     if not archive_root:
@@ -173,3 +187,16 @@ def _show(args: argparse.Namespace) -> int:
             f"{channel.get('creator') or ''}\t{_created_at(channel.get('created'))}"
         )
     return 0
+
+
+def _rebuild_membership(args: argparse.Namespace) -> int:
+    failed = 0
+    for workspace in args.workspaces:
+        try:
+            before, after = catalog_logic.rebuild_membership(workspace)
+        except Exception as exc:  # one bad workspace must not stop the rest
+            print(f"{workspace}\tERROR\t{exc}")
+            failed += 1
+            continue
+        print(f"{workspace}\tmembers {before} -> {after}")
+    return 1 if failed else 0
