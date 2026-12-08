@@ -3,7 +3,6 @@
 conversations (DMs, group DMs, opted-in private channels) in private.json.
 `dm` is kept as a deprecated alias of the group (sat-060)."""
 import argparse
-import shlex
 import sys
 from pathlib import Path
 
@@ -51,14 +50,21 @@ def register(groups: argparse._SubParsersAction) -> None:
         help="list private channels the account belongs to that are in neither private.json nor channels.json",
         epilog=(
             "Example:\n  ./slackbackup private report-untracked '*'\n"
-            "Output: one line per untracked private channel with workspace, name, id and the\n"
-            "        exact 'private add' command to opt it in. Writes nothing."
+            "Output: a shell script on stdout - per untracked private channel a comment line\n"
+            "        (workspace, name, id, with --activity the recent message count and last\n"
+            "        date) then the exact 'private add' command. Pipe it to sh to opt every\n"
+            "        channel in. Progress and the count go to stderr. Writes no register."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p_report.add_argument("workspace", nargs="?", default="*", help="workspace name or glob (default '*')")
     _file_arg(p_report)
     p_report.add_argument("--channels-file", default="./channels.json")
+    p_report.add_argument(
+        "--activity", action="store_true",
+        help="probe each channel (one slackdump call per channel, nothing kept) for recent message count and last date",
+    )
+    p_report.add_argument("--activity-days", type=int, default=90, help="activity window in days (default 90)")
     p_report.set_defaults(handler=_report)
 
     p_add = sub.add_parser(
@@ -126,13 +132,11 @@ def _register(args: argparse.Namespace) -> int:
 def _report(args: argparse.Namespace) -> int:
     _note_alias(args)
     rows = private_logic.untracked_private_channels(args.workspace, Path(args.private_file), Path(args.channels_file))
-    for row in rows:
-        print(
-            f"private channel not tracked: {row['workspace']} {row['name']} ({row['id']}) - to back it up run: "
-            f"./slackbackup private add {shlex.quote(row['workspace'])} {shlex.quote(row['id'])} "
-            f"--private-file {shlex.quote(args.private_file)}"
-        )
-    print(f"private report-untracked: {len(rows)} private channel(s) not tracked")
+    days = args.activity_days if args.activity else None
+    if days is not None:
+        rows = private_logic.attach_activity(rows, days)
+    sys.stdout.write(private_logic.render_report_script(rows, args.private_file, days))
+    print(f"private report-untracked: {len(rows)} private channel(s) not tracked", file=sys.stderr)
     return 0
 
 

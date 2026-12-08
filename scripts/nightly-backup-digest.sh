@@ -137,9 +137,15 @@ rsync -a \
     ./slackbackup private register-matching '*' --private-file private.json
     echo "----- private register-matching exited $? -----"
 
-    # Private channels the account belongs to that nobody opted in (each line
-    # carries the exact `private add` command to copy).
-    ./slackbackup private report-untracked '*' --private-file private.json --channels-file channels.json
+    # Private channels the account belongs to that nobody opted in, as a
+    # runnable shell script (comment per channel, then its `private add`
+    # command) - copy it out of this log, trim, and run it to opt channels in.
+    # Wednesday only: also probes each channel for recent messages (one small
+    # slackdump call per channel, ~90 days, nothing kept) so stale channels
+    # can be told from live ones (sat-ate).
+    UNTRACKED_ACTIVITY=""
+    [ "$(date +%u)" = "3" ] && UNTRACKED_ACTIVITY="--activity"
+    ./slackbackup private report-untracked '*' --private-file private.json --channels-file channels.json $UNTRACKED_ACTIVITY
     echo "----- private report-untracked exited $? -----"
 
     ./slackbackup backup run private.json "$ARCHIVE_ROOT" --thread-scan "$THREAD_SCAN"

@@ -139,7 +139,7 @@ everything to `~/slack-backups/nightly.log` and can still be run by hand. In ord
 | 3 | `./slackbackup channel register <one workspace> '*'` — pick up newly-created public channels | **One workspace per night**, rotating — see below |
 | 4 | `./slackbackup backup run channels.json ~/slack-backups` | Subject to the tiered cadence filter, below |
 | 5 | `./slackbackup private register-matching '*' --private-file private.json` — discover/prune tracked `kind=dm` conversations (never touches opted-in private channels) | Cheap member-only tier only; see `docs/DESIGN-dms.md` |
-| 5a | `./slackbackup private report-untracked '*'` — one line per private channel the account belongs to that is in neither `private.json` nor `channels.json`, with the exact `private add` command | Informational; see §Private channels |
+| 5a | `./slackbackup private report-untracked '*'` — a shell script: per private channel the account belongs to that is in neither `private.json` nor `channels.json`, a comment (with recent activity on Wednesday) and the exact `private add` command | Informational; see §Private channels |
 | 6 | `./slackbackup backup run private.json ~/slack-backups` | Same `backup_logic.run()` as step 4, pointed at `private.json` |
 | 7 | `./slackbackup export digest --jobs jobs/*.json` — one digest (plus optional user roster and `files_out` sidecar) per report job, including `jobs/f3-private-digest.json` | Job files are gitignored; see `docs/DESIGN-export.md` §Report jobs and `docs/DESIGN-dms.md` |
 | 7a | `./slackbackup export prune --apply` — thin `~/slack-exports` to the newest digest per report month (older ones from the last 14 days go to `previous/`) | Non-fatal; exit code logged as `export prune exited N`; never touches `~/slack-backups`; see §Pruning old export snapshots |
@@ -215,14 +215,17 @@ To force a scan of a specific workspace immediately:
 `private.json` (gitignored) holds DMs/group DMs (`kind: dm`, added and pruned by the nightly
 `private register-matching`) and private channels the operator opted in to (`kind:
 private_channel`). Public channel registration still skips private channels. Each night
-`private report-untracked` prints a line per private channel the account belongs to that is in
-neither file, in `nightly.log`:
+`private report-untracked` prints a shell script in `nightly.log`: a comment per private channel
+the account belongs to that is in neither file, then its opt-in command. On Wednesday's run it adds
+recent activity (90 days; one small slackdump call per channel, nothing kept):
 
 ```
-private channel not tracked: f3kirkland some-channel (C0123ABC) - to back it up run: ./slackbackup private add f3kirkland C0123ABC --private-file private.json
+# f3kirkland / some-channel (C0123ABC) - 4 messages in 90d, last 2026-11-29
+./slackbackup private add f3kirkland C0123ABC --private-file private.json
 ```
 
-Copy the command to opt in; the channel is then backed up by the nightly `backup run private.json`
+Copy the lines you want into a file (or all of them) and run it with `sh`, or run
+`./slackbackup private report-untracked '*' --activity | sh` to opt in every channel; the channel is then backed up by the nightly `backup run private.json`
 step and appears in `f3-private-digest`, never in a public digest. `private add` refuses a public
 channel, a channel the account is not a member of, and one already tracked. To stop tracking,
 remove the entry from `private.json` by hand (the archive on disk is kept). `dm` is a deprecated

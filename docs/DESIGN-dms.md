@@ -51,8 +51,15 @@ register `name` is the archive directory slug (`backup_logic.channel_dir()`) and
     listing by construction. `--no-group` tracks 1:1 DMs only.
 - **`untracked_private_channels(workspace_glob, private_file, channels_file)`** lists every
   catalog entry with `member=True` and `is_private=True` (fast tier) in neither file. The nightly
-  script prints one line each via `private report-untracked`:
-  `private channel not tracked: <ws> <name> (<id>) - to back it up run: ./slackbackup private add <ws> <id> --private-file private.json`.
+  script prints them via `private report-untracked` as a runnable `/bin/sh` script on stdout
+  (sat-ate): per channel a comment line `# <ws> / <name> (<id>)` then
+  `./slackbackup private add <ws> <id> --private-file private.json`, shell-quoted, so
+  `report-untracked | sh` opts everything in. Count and progress go to stderr. With `--activity`
+  (`--activity-days`, default 90; nightly passes it on Wednesday only) `attach_activity()` probes each
+  channel with one `slackdump archive -time-from` into a throwaway directory (`probe_activity()`,
+  nothing kept) and the comment gains `- N messages in 90d, last YYYY-MM-DD` / `- no messages in
+  90d` / `- activity unknown`; channels with recent messages sort first. The window bounds what
+  is visible: "no messages in 90d" does not say how long ago the last post was.
   This is separate from `channel_logic.register_matching()`, which still skips private channels
   with reason `private`.
 - **`add(workspace, query, private_file, channels_file)`** (`private add <ws> <name|id>`) resolves

@@ -385,3 +385,19 @@ def test_list_channels_bypasses_slackdump_channel_cache_on_both_tiers(monkeypatc
         i = args.index("-chan-cache-retention")
         assert args[i + 1] == slackdump.CHAN_CACHE_BYPASS_RETENTION == "1ns"
         assert "-no-chan-cache" in args
+
+
+def test_archive_time_from_is_passed_only_when_given(monkeypatch, tmp_path):
+    captured = {}
+
+    def _run(args, timeout=None):
+        captured["args"] = args
+        return _fake_completed("")
+
+    monkeypatch.setattr(slackdump, "_run", _run)
+    slackdump.archive("C1", tmp_path)
+    assert "-time-from" not in captured["args"]
+    slackdump.archive("C1", tmp_path, time_from="2026-09-09T12:00:00")
+    args = captured["args"]
+    assert args[args.index("-time-from") + 1] == "2026-09-09T12:00:00"
+    assert args[-1] == "C1"

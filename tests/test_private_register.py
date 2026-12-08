@@ -141,3 +141,77 @@ def test_add_refusals(tmp_path, monkeypatch, query, needle):
     with pytest.raises(channel_logic.ChannelError, match=needle):
         private_logic.add("w", query, private_file, channels_file)
     assert len(json.loads(private_file.read_text())) == 1
+
+
+# ---- sat-ate: runnable report script + activity probe
+
+import shlex
+import sqlite3
+from datetime import datetime, timezone
+
+
+def test_render_script_quotes_and_one_lines_hostile_names():
+    rows = [{"id": "C1", "name": "x\nrm -rf ~; echo", "workspace": "w'; touch /tmp/pwn #"}]
+    script = private_logic.render_report_script(rows, "my private.json")
+    cmd_lines = [l for l in script.splitlines() if l.startswith("./slackbackup")]
+    assert len(cmd_lines) == 1
+    argv = shlex.split(cmd_lines[0])
+    assert argv == ["./slackbackup", "private", "add", "w'; touch /tmp/pwn #", "C1", "--private-file", "my private.json"]
+    assert [l for l in script.splitlines() if l.startswith("#") and "rm -rf" in l]  # stayed inside one comment
+    assert not [l for l in script.splitlines() if l.startswith("rm")]
+
+
+def test_render_script_empty_is_still_a_valid_script():
+    script = private_logic.render_report_script([], "private.json")
+    assert script.startswith("#!/bin/sh\n") and "# (none)" in script
+    assert not [l for l in script.splitlines() if not l.startswith("#") and l]
+
+
+def test_render_script_activity_phrases():
+    rows = [
+        {"id": "C1", "name": "a", "workspace": "w", "activity": {"count": 1, "last": "2026-12-01"}},
+        {"id": "C2", "name": "b", "workspace": "w", "activity": {"count": 0, "last": None}},
+        {"id": "C3", "name": "c", "workspace": "w", "activity": None},
+    ]
+    script = private_logic.render_report_script(rows, "p.json", 90)
+    assert "# w / a (C1) - 1 message in 90d, last 2026-12-01" in script
+    assert "# w / b (C2) - no messages in 90d" in script
+    assert "# w / c (C3) - activity unknown" in script
+
+
+def _fake_archive(messages, seen):
+    def archive(channel_id, out_dir, time_from=None):
+        seen.update(channel_id=channel_id, out_dir=out_dir, time_from=time_from)
+        conn = sqlite3.connect(out_dir / "slackdump.sqlite")
+        conn.execute("CREATE TABLE MESSAGE (ts TEXT)")
+        conn.executemany("INSERT INTO MESSAGE VALUES (?)", [(m,) for m in messages])
+        conn.commit(); conn.close()
+    return archive
+
+
+def test_probe_activity_counts_reports_last_and_keeps_nothing(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(private_logic.slackdump, "archive", _fake_archive(["1764288000.0", "1764374400.0"], seen))
+    now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
+    result = private_logic.probe_activity("w", "C1", 90, now)
+    assert result == {"count": 2, "last": "2025-11-29"}
+    assert seen["time_from"] == "2026-09-09T12:00:00"
+    assert not seen["out_dir"].exists()  # throwaway directory removed
+
+
+def test_probe_activity_no_messages_and_failure(monkeypatch):
+    monkeypatch.setattr(private_logic.slackdump, "archive", _fake_archive([], {}))
+    assert private_logic.probe_activity("w", "C1", 90) == {"count": 0, "last": None}
+    def boom(*a, **k):
+        raise private_logic.slackdump.SlackdumpError("rate limited")
+    monkeypatch.setattr(private_logic.slackdump, "archive", boom)
+    assert private_logic.probe_activity("w", "C1", 90) is None
+
+
+def test_attach_activity_orders_live_first_newest_first(monkeypatch):
+    monkeypatch.setattr(private_logic.slackdump, "select_workspace_or_die", lambda ws: None)
+    results = {"C1": {"count": 0, "last": None}, "C2": {"count": 3, "last": "2026-11-01"},
+               "C3": {"count": 1, "last": "2026-12-01"}, "C4": None}
+    monkeypatch.setattr(private_logic, "probe_activity", lambda ws, cid, days, now=None: results[cid])
+    rows = [{"id": f"C{i}", "name": f"n{i}", "workspace": "w"} for i in (1, 2, 3, 4)]
+    assert [r["id"] for r in private_logic.attach_activity(rows, 90)] == ["C3", "C2", "C1", "C4"]

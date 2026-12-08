@@ -19,11 +19,14 @@ never rewritten: `kind` carries the type instead.
 """
 from __future__ import annotations
 
+import shlex
+import sqlite3
 import sys
-from datetime import datetime, timezone
+import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import catalog_logic, channel_logic, selector_logic, slackdump, workspace_logic
+from . import backup_logic, catalog_logic, channel_logic, selector_logic, slackdump, workspace_logic
 from .channel_logic import ChannelError, KIND_DM, KIND_PRIVATE_CHANNEL
 
 
@@ -143,6 +146,91 @@ def untracked_private_channels(
             if ch.get("member") and ch.get("is_private") and (channel_id, workspace) not in tracked:
                 rows.append({"id": channel_id, "name": ch["name"], "workspace": workspace})
     return sorted(rows, key=lambda r: (r["workspace"], r["name"]))
+
+
+def probe_activity(workspace: str, channel_id: str, days: int, now: datetime | None = None) -> dict | None:
+    """Recent activity of one channel: archives only the last `days` days
+    into a throwaway directory (nothing is kept) and reads the result.
+    Returns {"count": n, "last": "YYYY-MM-DD" | None}, or None when the
+    probe failed (never raises: an unprobeable channel must not abort the
+    report). Caller has selected `workspace` already."""
+    now = now or datetime.now(timezone.utc)
+    since = (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    try:
+        with tempfile.TemporaryDirectory(prefix="slackbackup-probe-") as tmp:
+            slackdump.archive(channel_id, Path(tmp), time_from=since)
+            db = Path(tmp) / "slackdump.sqlite"
+            if not db.exists():
+                return {"count": 0, "last": None}
+            count = backup_logic._message_count(db)
+            last = backup_logic._max_message_ts(db) if count else None
+    except (slackdump.SlackdumpError, sqlite3.Error, OSError):
+        return None
+    return {"count": count, "last": last[:10] if last else None}
+
+
+def attach_activity(rows: list[dict], days: int, now: datetime | None = None) -> list[dict]:
+    """Adds an "activity" key (probe_activity's result) to each row, probing
+    one channel at a time, and re-sorts: channels with recent messages first
+    (newest last-message first), the rest by (workspace, name)."""
+    selected = None
+    for row in rows:
+        if row["workspace"] != selected:
+            slackdump.select_workspace_or_die(row["workspace"])
+            selected = row["workspace"]
+        row["activity"] = probe_activity(row["workspace"], row["id"], days, now)
+    def key(row):
+        act = row["activity"]
+        live = bool(act and act["count"])
+        return (0 if live else 1, "" if not live else _invert(act["last"]), row["workspace"], row["name"])
+    return sorted(rows, key=key)
+
+
+def _invert(date_str: str) -> str:
+    """Sort key making a later ISO date sort first."""
+    return "".join(chr(ord("9") - ord(c) + ord("0")) if c.isdigit() else c for c in date_str)
+
+
+def _one_line(text: str) -> str:
+    """Collapses every whitespace/line-break run so text can sit in a
+    single `# comment` line and never start a new shell line."""
+    return " ".join(str(text).split())
+
+
+def _activity_phrase(activity: dict | None, days: int | None) -> str:
+    if days is None:
+        return ""
+    if activity is None:
+        return " - activity unknown"
+    if not activity["count"]:
+        return f" - no messages in {days}d"
+    n = activity["count"]
+    return f" - {n} message{'s' if n != 1 else ''} in {days}d, last {activity['last']}"
+
+
+def render_report_script(rows: list[dict], private_file: str, activity_days: int | None = None) -> str:
+    """The untracked-private-channel report as a runnable /bin/sh script
+    (sat-ate): per channel a comment (workspace, name, id, recent activity
+    when `rows` carry it) then the exact `private add` command, all
+    shell-quoted. `report | sh` opts every listed channel in."""
+    lines = [
+        "#!/bin/sh",
+        "# Private channels this account belongs to that are not tracked.",
+        "# Run this script (or delete the lines you do not want first) to opt them in.",
+    ]
+    if not rows:
+        lines.append("# (none)")
+    for row in rows:
+        lines.append("")
+        lines.append(
+            f"# {_one_line(row['workspace'])} / {_one_line(row['name'])} ({_one_line(row['id'])})"
+            f"{_activity_phrase(row.get('activity'), activity_days)}"
+        )
+        lines.append(
+            f"./slackbackup private add {shlex.quote(row['workspace'])} {shlex.quote(row['id'])} "
+            f"--private-file {shlex.quote(private_file)}"
+        )
+    return "\n".join(lines) + "\n"
 
 
 def add(
