@@ -42,16 +42,16 @@ def test_parse_new_digest_scheme():
 
 
 def test_parse_dm_digest_and_users_have_no_report_month():
-    d = prune_logic.parse_name("f3-dm-digest-2026-11-01.json")
+    d = prune_logic.parse_name("f3-private-digest-2026-11-01.json")
     u = prune_logic.parse_name("f3-dev-users-2026-08-19.json")
-    assert (d.prefix, d.kind, d.report_month) == ("f3-dm", "digest", None)
+    assert (d.prefix, d.kind, d.report_month) == ("f3-private", "digest", None)
     assert (u.prefix, u.kind, u.report_month) == ("f3-dev", "users", None)
 
 
 def test_parse_unrecognised_names_return_none():
     for name in (
         "f3-pugetsound-users-{month}.json",
-        "f3-dm-digest-f3nation-2026-09-05.json",
+        "f3-private-digest-f3nation-2026-09-05.json",
         "llm-context",
         "notes.txt",
     ):
@@ -95,8 +95,8 @@ def test_groups_are_independent_by_prefix_kind_and_report_month(tmp_path):
 
 def test_dm_digest_without_report_month_keeps_newest_plus_recent(tmp_path):
     for d in ("2026-09-05", "2026-09-09", "2026-11-10", "2026-11-19"):
-        (tmp_path / f"f3-dm-digest-{d}.json").write_text("{}")
-    assert _names(_plan(tmp_path).delete) == ["f3-dm-digest-2026-09-05.json", "f3-dm-digest-2026-09-09.json"]
+        (tmp_path / f"f3-private-digest-{d}.json").write_text("{}")
+    assert _names(_plan(tmp_path).delete) == ["f3-private-digest-2026-09-05.json", "f3-private-digest-2026-09-09.json"]
 
 
 # ---- partial newest must not supersede a complete older snapshot -----------
@@ -200,14 +200,14 @@ def test_files_sidecars_and_unrecognised_names_untouched_by_default(tmp_path):
     (tmp_path / "f3-dev-files.json").write_text("{}")
     (tmp_path / "f3-dev-files.prev.json").write_text("{}")
     (tmp_path / "f3-pugetsound-users-{month}.json").write_text("{}")
-    (tmp_path / "f3-dm-digest-f3nation-2026-09-05.json").write_text("{}")
+    (tmp_path / "f3-private-digest-f3nation-2026-09-05.json").write_text("{}")
     (tmp_path / "llm-context").mkdir()
     plan = _plan(tmp_path)
     assert plan.delete == []
     assert {p.name for p in plan.skipped} >= {
         "f3-dev-files-2026-08-17.json", "f3-dev-files-2026-08-18.json", "f3-dev-files.json",
         "f3-dev-files.prev.json", "f3-pugetsound-users-{month}.json",
-        "f3-dm-digest-f3nation-2026-09-05.json", "llm-context",
+        "f3-private-digest-f3nation-2026-09-05.json", "llm-context",
     }
 
 
@@ -315,15 +315,15 @@ def test_apply_twice_is_idempotent(tmp_path):
     for d in ("2026-10-01", "2026-11-12", "2026-11-19"):
         _digest(tmp_path, d)
     _prev_digest(tmp_path, "2026-11-18")
-    (tmp_path / "f3-dm-digest-2026-11-15.json").write_text("{}")
-    (tmp_path / "f3-dm-digest-2026-11-19.json").write_text("{}")
+    (tmp_path / "f3-private-digest-2026-11-15.json").write_text("{}")
+    (tmp_path / "f3-private-digest-2026-11-19.json").write_text("{}")
     prune_logic.apply_plan(_plan_all(tmp_path))
     after_first = _tree(tmp_path)
     plan = _plan_all(tmp_path)
     assert plan.delete == [] and plan.move == []
     prune_logic.apply_plan(plan)
     assert _tree(tmp_path) == after_first
-    assert "f3-dm-digest-2026-11-19.json" in after_first and "previous/f3-dm-digest-2026-11-15.json" in after_first
+    assert "f3-private-digest-2026-11-19.json" in after_first and "previous/f3-private-digest-2026-11-15.json" in after_first
 
 
 def test_partial_newest_keeps_complete_one_at_top_level_too(tmp_path):
@@ -366,3 +366,11 @@ def test_cli_prints_moves_and_apply_performs_them(tmp_path, capsys):
     capsys.readouterr()
     assert export._prune(_args(tmp_path, apply=True)) == 0
     assert "delete 0, move 0" in capsys.readouterr().err
+
+
+def test_retired_f3_dm_family_is_frozen_history(tmp_path):
+    # sat-060: f3-dm-* outputs were replaced by f3-private-*; the old ones stay untouched.
+    for d in ("2026-09-05", "2026-09-09", "2026-11-10", "2026-11-19"):
+        (tmp_path / f"f3-dm-digest-{d}.json").write_text("{}")
+    plan = _plan(tmp_path)
+    assert plan.delete == [] and plan.move == []

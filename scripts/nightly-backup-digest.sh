@@ -125,20 +125,25 @@ rsync -a \
         echo "thread sweep recorded in $THREAD_SWEEP_STATE"
     fi
 
-    # DM/group-DM counterpart of the channel register+backup pair above -
-    # dm_logic.register_matching() discovers/prunes dms.json the same way,
-    # cheaply (member-only tier only, no full-scan cost - see dm_logic.py),
-    # then backup_logic.run() (via `backup run`) archives them exactly like
-    # channels.json entries since the two files share one {id,name,workspace}
-    # shape. jobs/f3-dm-digest.json (gitignored, like every other real job
-    # file) is picked up automatically by the --jobs glob below - no separate
-    # digest command needed here.
-    echo "dm register-matching: scanning all registered workspaces tonight"
-    ./slackbackup dm register-matching '*' --dms-file dms.json
-    echo "----- dm register-matching exited $? -----"
+    # Private register (sat-060): private.json holds DMs/group DMs (kind=dm,
+    # auto-registered/pruned here, member-only tier, no full-scan cost - see
+    # private_logic.py) and private channels the operator opted in to with
+    # `private add` (kind=private_channel, never touched by register-matching).
+    # backup_logic.run() (via `backup run`) archives them exactly like
+    # channels.json entries since the files share one {id,name,workspace}
+    # shape. jobs/f3-private-digest.json (gitignored, like every other real job
+    # file) is picked up automatically by the --jobs glob below.
+    echo "private register-matching: scanning all registered workspaces tonight"
+    ./slackbackup private register-matching '*' --private-file private.json
+    echo "----- private register-matching exited $? -----"
 
-    ./slackbackup backup run dms.json "$ARCHIVE_ROOT" --thread-scan "$THREAD_SCAN"
-    echo "----- dm backup run exited $? -----"
+    # Private channels the account belongs to that nobody opted in (each line
+    # carries the exact `private add` command to copy).
+    ./slackbackup private report-untracked '*' --private-file private.json --channels-file channels.json
+    echo "----- private report-untracked exited $? -----"
+
+    ./slackbackup backup run private.json "$ARCHIVE_ROOT" --thread-scan "$THREAD_SCAN"
+    echo "----- private backup run exited $? -----"
 
     # Per-recipient report jobs (jobs/*.json, gitignored - see .gitignore's
     # comment on that pattern): each job file names its own workspace

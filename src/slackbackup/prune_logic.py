@@ -6,7 +6,7 @@ Pure planning + one tiny apply step; no CLI, no Slack, no archive access.
 LLM, so it should hold about one digest per report month per job.
 
 Digests: group = (prefix, report_month); report_month is absent for a
-non-split dated digest such as f3-dm-digest-{as_of}. Keep the newest VALID
+non-split dated digest such as f3-private-digest-{as_of}. Keep the newest VALID
 snapshot plus every snapshot whose as_of is within KEEP_RECENT_DAYS of today
 (a short grace window so a bad nightly run can be compared/rolled back).
 A newest snapshot whose export_scope.from is after the 1st of its report
@@ -49,6 +49,9 @@ from pathlib import Path
 from typing import Callable, Optional
 
 KEEP_RECENT_DAYS = 14
+# Retired job families kept as history (sat-060: f3-dm-* was replaced by
+# f3-private-*). Their snapshots are never moved, deleted or reported.
+FROZEN_PREFIXES = frozenset({"f3-dm"})
 PREVIOUS_DIR = "previous"
 
 _DATE = r"(?P<d>\d{4}-\d{2}-\d{2})"
@@ -145,7 +148,7 @@ def plan_prune(
         parsed = parse_name(path.name) if path.is_file() else None
         if parsed is not None and _in_previous(path) and parsed.kind != "digest":
             parsed = None  # only digests live in previous/
-        if parsed is None or (parsed.kind == "files" and not include_files):
+        if parsed is None or parsed.prefix in FROZEN_PREFIXES or (parsed.kind == "files" and not include_files):
             plan.skipped.append(path)
             continue
         groups.setdefault((parsed.prefix, parsed.kind, parsed.report_month), []).append((parsed, path))
