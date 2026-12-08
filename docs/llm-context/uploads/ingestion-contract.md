@@ -12,7 +12,7 @@ Ingest and organize the data for later analysis. Do not generate a newsletter, l
 
 The uploaded data may include:
 
-* `slack-llm-digest-v5` files containing channel metadata, messages, threads, links, mentions, activity counts, and lightweight file references (each carrying `has_content` and `archive_status`)
+* `slack-llm-digest-v7` files containing channel metadata, messages, threads, links, mentions, activity counts, and lightweight file references (each carrying `has_content` and `archive_status`). Each `channels[]` record has `kind` (`dm` for 1:1 and group DMs, `private_channel`, or `public_channel`; treat a missing `kind` as `public_channel`). `dm` and `private_channel` records also have `participants`: sorted user ids of everyone who authored a message in that conversation's archive, plus the other party of a 1:1 DM; resolve each id through the digest's `user_index` for that record's workspace. Use `participants` to find a conversation by person; a DM's name (`dm-<userid>`) holds only one id, and a missing `participants` means unknown, not empty. DM and private-channel content comes from the private digest (`f3-private-digest`), never from the public channel digests.
 * a `slack-llm-files-v2` sidecar containing extracted canvas and document content, plus records for exceptional extraction failures
 * a `slack-user-profiles-v1` file containing workspace-local user profiles
 * regional, organizational, or cultural reference documents

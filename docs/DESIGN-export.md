@@ -527,7 +527,7 @@ export engine. Handler selection:
 
 ### Output shape
 
-`schema_version: "slack-llm-digest-v5"`. v2 evolved v1 **additively** — every v1 field/shape
+`schema_version: "slack-llm-digest-v7"`. v2 evolved v1 **additively** — every v1 field/shape
 still held; v2 only added fields (see `docs/adr/0001-digest-v2-additive-evidence.md` for that
 decision). v3 makes three changes:
 
@@ -559,9 +559,23 @@ v5 (sat-4uf, `docs/adr/0006-digest-v5-archive-status-slim-sidecar.md`) adds `arc
 `files[]` entry, so `has_content: false` is self-explanatory without a sidecar lookup — see
 §`files_out` sidecar → "Digest `archive_status` and the sidecar's routine-media exclusion" above.
 
+v6 (ADR-0007) renames the channel `purpose` field to `description` (Slack's own UI label) and drops
+the old merged `description`.
+
+v7 (sat-060, `docs/adr/0010-digest-v7-conversation-kind-and-participants.md`) is additive. Every
+`channels[]` record gains `kind`: `dm` (1:1 and group DMs) | `private_channel` | `public_channel`.
+It comes from the tracked-list entry's own `kind`; an entry without one is `dm` when DM-shaped (id
+`D*`, name `dm-*`/`mpdm-*`) and `public_channel` otherwise, so every `channels.json` entry is
+`public_channel` and an old `dms.json`-shape entry still loads. Records of kind `dm` and
+`private_channel` also carry `participants`: sorted user ids of everyone who authored a message
+anywhere in the conversation's local archive (not limited to `export_scope`), plus, for a 1:1 DM
+named `dm-<userid>`, that counterpart id. A `missing_archive`/`locked`/`convert_failed` record has
+only the counterpart. Each participant id is added to the workspace's `user_index`. A consumer
+treats a missing `kind` as `public_channel` and a missing `participants` as unknown.
+
 ```jsonc
 {
-  "schema_version": "slack-llm-digest-v5",
+  "schema_version": "slack-llm-digest-v7",
   "generated_at": "2026-06-23T18:00:00Z",
   "export_scope": { "from": "2026-04-01", "to": "2026-06-23", "days": 180, "workspace_glob": "f3*" },
   "manifest": {
@@ -587,7 +601,7 @@ v5 (sat-4uf, `docs/adr/0006-digest-v5-archive-status-slim-sidecar.md`) adds `arc
   },
   "channels": [
     { "workspace": "f3pugetsound", "channel": "ao-active-book-club", "channel_id": "C...",
-      "status": "ok", "channel_url": "https://f3pugetsound.slack.com/archives/C...",
+      "status": "ok", "kind": "public_channel", "channel_url": "https://f3pugetsound.slack.com/archives/C...",
       "description": "...", "topic": "...", "purpose": "...", "creator": "U...", "created_at": "2024-01-01T00:00:00Z",
       "files": [ { "id": "F...", "name": "Upcoming_Q_Schedule", "title": "Upcoming Q Schedule",
                    "filetype": "canvas", "mimetype": "application/vnd.slack-docs", "pretty_type": "Canvas",
@@ -865,7 +879,7 @@ and the blanket run duplicated their work at full cost. Both remain available as
 
 ### Monthly digest splitting (`split_by_month` / `--split-by-month`)
 
-`build_monthly_digests` (`export_logic.py`) produces the same `slack-llm-digest-v5` schema as
+`build_monthly_digests` (`export_logic.py`) produces the same `slack-llm-digest-v7` schema as
 `build_digest`, but as a `{month: document}` mapping instead of one merged document — one file per
 calendar month (`export_scope.month` is stamped on each). It shares `build_digest`'s first phase
 (`_gather_digest_data`: converts every matched channel's archive once, range-bounds, and
@@ -899,7 +913,7 @@ with a narrower `--jobs` glob.
 **Naming (sat-3to).** One digest per report month per job: `{prefix}-digest-{month}.{as_of}.json`.
 Each run writes a new `{as_of}`; `export prune` keeps the newest per month plus the last 14 days.
 `users_out`/`files_out` use fixed names (`{prefix}-users.json`, `{prefix}-files.json`, plus
-`{prefix}-files.prev.json`). A job that is not split (e.g. `f3-dm-digest`) keeps a dated
+`{prefix}-files.prev.json`). A job that is not split (e.g. `f3-private-digest`) keeps a dated
 `{prefix}-digest-{as_of}.json`, retained as newest-plus-14-days.
 
 CLI: `export digest --split-by-month` (direct path) or a job's `"split_by_month": true` (jobs
@@ -1020,8 +1034,10 @@ delete) enforces that; the nightly script runs `export prune --apply` after the 
 (non-fatal, exit code logged). Logic is in `src/slackbackup/prune_logic.py`; tracked as sat-3to
 (replacing sat-v4t's daily/weekly/monthly tiers). It never touches `~/slack-backups`.
 
+- **Retired family**: files with prefix `f3-dm` (the job replaced by `f3-private-digest`, sat-060)
+  are history and are never moved, deleted or reported (`prune_logic.FROZEN_PREFIXES`).
 - **Digests**: group = (prefix, report month); a non-split dated digest such as
-  `f3-dm-digest-{as_of}` is a group with no month. Keep the newest *valid* snapshot plus every
+  `f3-private-digest-{as_of}` is a group with no month. Keep the newest *valid* snapshot plus every
   snapshot with as_of within 14 days of today; delete the rest. A newest snapshot that is partial
   (`export_scope.from` later than the 1st of its report month) must not supersede a complete one, so
   the newest snapshot covering the whole month is kept too; unreadable coverage counts as complete.

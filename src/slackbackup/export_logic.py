@@ -2279,7 +2279,7 @@ def _assemble_digest(
         export_scope["month"] = month
 
     return {
-        "schema_version": "slack-llm-digest-v6",
+        "schema_version": "slack-llm-digest-v7",
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "export_scope": export_scope,
         "manifest": {
@@ -2396,7 +2396,7 @@ def build_digest(
     """Merges messages from the trailing `days` days (or everything ever
     archived, when `days` is None) across every (workspace, channel) in
     `channels_file` matching `workspace_glob` into one chronologically-
-    sorted slack-llm-digest-v6 document. See _gather_digest_data and
+    sorted slack-llm-digest-v7 document. See _gather_digest_data and
     _assemble_digest for the two phases this composes; see
     build_monthly_digests for the equivalent split into one document per
     calendar month.
@@ -2450,7 +2450,7 @@ def build_monthly_digests(
     files_out_sink: list[dict] | None = None,
     list_users_fn: Callable[[str], list[dict]] | None = None,
 ) -> dict[str, dict]:
-    """Same data and same slack-llm-digest-v6 schema as build_digest, but
+    """Same data and same slack-llm-digest-v7 schema as build_digest, but
     split into one document per calendar month (keyed "YYYY-MM") instead of
     one merged document. A thread's replies stay with their parent's
     month even when a reply itself lands in a later month - see
@@ -2495,7 +2495,7 @@ def write_monthly_digests(
     Phase 2 / sat-svu): shards every channel's messages/file content to disk
     via gather_and_shard_digest_data instead of holding the whole job's
     messages and file content in memory at once, then assembles and writes
-    each month's slack-llm-digest-v6 document one at a time (reusing
+    each month's slack-llm-digest-v7 document one at a time (reusing
     _assemble_digest unchanged - same document, only the memory shape of
     getting there differs), discarding that month's message slice before
     moving to the next.

@@ -406,7 +406,7 @@ def test_build_digest_merges_across_workspaces_chronologically(tmp_path):
         catalog_cache_dir=tmp_path / "empty-cache",
     )
 
-    assert result["schema_version"] == "slack-llm-digest-v6"
+    assert result["schema_version"] == "slack-llm-digest-v7"
     assert {c["workspace"] for c in result["channels"]} == {"f3pugetsound", "f3kirkland"}
 
     ts_values = [float(m["ts"]) for m in result["messages"]]
@@ -1852,7 +1852,7 @@ def test_build_digest_emits_top_level_mentions_index(tmp_path):
         catalog_cache_dir=tmp_path / "empty-cache",
     )
 
-    assert result["schema_version"] == "slack-llm-digest-v6"
+    assert result["schema_version"] == "slack-llm-digest-v7"
     assert isinstance(result["mentions"], dict)
     assert "mentions_index" in result["manifest"]["counting_rules"]
 
@@ -1915,7 +1915,7 @@ def test_build_monthly_digests_stamps_month_on_export_scope(tmp_path):
 
     for month, doc in results.items():
         assert doc["export_scope"]["month"] == month
-        assert doc["schema_version"] == "slack-llm-digest-v6"
+        assert doc["schema_version"] == "slack-llm-digest-v7"
 
 
 def test_build_monthly_digests_recomputes_channel_activity_per_month(tmp_path):

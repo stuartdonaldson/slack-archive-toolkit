@@ -138,9 +138,10 @@ everything to `~/slack-backups/nightly.log` and can still be run by hand. In ord
 | 2 | `scripts/preflight-auth.sh channels.json` — stale-session banner (§2) | Informational, always exits 0 |
 | 3 | `./slackbackup channel register <one workspace> '*'` — pick up newly-created public channels | **One workspace per night**, rotating — see below |
 | 4 | `./slackbackup backup run channels.json ~/slack-backups` | Subject to the tiered cadence filter, below |
-| 5 | `./slackbackup dm register-matching '*' --dms-file dms.json` — discover/prune tracked DM conversations | Cheap member-only tier only; see `docs/DESIGN-dms.md` |
-| 6 | `./slackbackup backup run dms.json ~/slack-backups` | Same `backup_logic.run()` as step 4, pointed at `dms.json` |
-| 7 | `./slackbackup export digest --jobs jobs/*.json` — one digest (plus optional user roster and `files_out` sidecar) per report job, including `jobs/f3-dm-digest.json` | Job files are gitignored; see `docs/DESIGN-export.md` §Report jobs and `docs/DESIGN-dms.md` |
+| 5 | `./slackbackup private register-matching '*' --private-file private.json` — discover/prune tracked `kind=dm` conversations (never touches opted-in private channels) | Cheap member-only tier only; see `docs/DESIGN-dms.md` |
+| 5a | `./slackbackup private report-untracked '*'` — one line per private channel the account belongs to that is in neither `private.json` nor `channels.json`, with the exact `private add` command | Informational; see §Private channels |
+| 6 | `./slackbackup backup run private.json ~/slack-backups` | Same `backup_logic.run()` as step 4, pointed at `private.json` |
+| 7 | `./slackbackup export digest --jobs jobs/*.json` — one digest (plus optional user roster and `files_out` sidecar) per report job, including `jobs/f3-private-digest.json` | Job files are gitignored; see `docs/DESIGN-export.md` §Report jobs and `docs/DESIGN-dms.md` |
 | 7a | `./slackbackup export prune --apply` — thin `~/slack-exports` to the newest digest per report month (older ones from the last 14 days go to `previous/`) | Non-fatal; exit code logged as `export prune exited N`; never touches `~/slack-backups`; see §Pruning old export snapshots |
 
 There is deliberately **no blanket `export digest` / `export users` step** any more: every real
@@ -158,7 +159,7 @@ log (`----- <step> exited N -----`) rather than acted on.
 threads with a reply in the last 90 days (`slackdump.STALE_THREAD_WINDOW`); `--thread-scan full`
 re-reads every known thread. `scripts/nightly-backup-digest.sh` picks `full` when
 `~/slack-backups/.last-full-thread-sweep` (the date of the last successful full sweep) is missing
-or 30+ days old, `recent` otherwise, for both the channels.json and dms.json runs (helper:
+or 30+ days old, `recent` otherwise, for both the channels.json and private.json runs (helper:
 `scripts/lib/thread_scan_helpers.sh`). The file is written only when the channels.json backup run
 exits 0, so a failed or missed sweep retries on the next scheduled run, and a manual run never
 triggers one by accident. **To force a sweep:** delete the file, or run
@@ -173,7 +174,7 @@ of a channel with ~80 threads takes ~70s; `RESUME_TIMEOUT_SECONDS`
 
 ```bash
 ./slackbackup backup run channels.json ~/slack-backups --thread-scan full
-./slackbackup backup run dms.json ~/slack-backups --thread-scan full
+./slackbackup backup run private.json ~/slack-backups --thread-scan full
 ./slackbackup export digest --archive-root ~/slack-backups --jobs "jobs/*.json"   # regenerate digests
 ```
 
@@ -208,6 +209,38 @@ To force a scan of a specific workspace immediately:
 ```bash
 ./slackbackup channel register <workspace> '*' --channels-file channels.json
 ```
+
+### Private channels, DMs and the private register (sat-060)
+
+`private.json` (gitignored) holds DMs/group DMs (`kind: dm`, added and pruned by the nightly
+`private register-matching`) and private channels the operator opted in to (`kind:
+private_channel`). Public channel registration still skips private channels. Each night
+`private report-untracked` prints a line per private channel the account belongs to that is in
+neither file, in `nightly.log`:
+
+```
+private channel not tracked: f3kirkland some-channel (C0123ABC) - to back it up run: ./slackbackup private add f3kirkland C0123ABC --private-file private.json
+```
+
+Copy the command to opt in; the channel is then backed up by the nightly `backup run private.json`
+step and appears in `f3-private-digest`, never in a public digest. `private add` refuses a public
+channel, a channel the account is not a member of, and one already tracked. To stop tracking,
+remove the entry from `private.json` by hand (the archive on disk is kept). `dm` is a deprecated
+alias of `private`.
+
+**One-time migration** (from `dms.json`/`jobs/f3-dm-digest.json`; run once, after review):
+
+```bash
+python3 scripts/migrate-to-private.py --dry-run     # preview
+python3 scripts/migrate-to-private.py               # apply
+```
+
+It converts `dms.json` to `private.json` with `kind`, moves `admin-itqs` (f3pugetsound) from
+`channels.json` into `private.json`, and renames the job file and its output names to
+`f3-private-*`. Archive directories are not moved. Existing `f3-dm-*` files in `~/slack-exports`
+stay as history; past public digests keep `admin-itqs`. Do not run it while the nightly job runs.
+The first `f3-private-digest` run starts a fresh `f3-private-files.json` sidecar; the old
+`f3-dm-files.json` is not carried over.
 
 ### Repairing catalog membership flags (sat-55f)
 
@@ -309,7 +342,7 @@ The nightly script runs `./slackbackup export prune --apply` right after the dig
 Retention: per (prefix, report month) the newest valid digest stays at the top level (the upload set; when it is
 partial, the newest complete one stays too). Any other snapshot from the last 14 days is moved to
 `~/slack-exports/previous/` (rollback only, never upload it); older ones are deleted, in `previous/` too. A newer
-file found in `previous/` is moved back up, and re-running changes nothing. Same for the dated `f3-dm-digest-{as_of}`. Dated
+file found in `previous/` is moved back up, and re-running changes nothing. Same for the dated `f3-private-digest-{as_of}`. Old `f3-dm-*` files are history and are left alone. Dated
 users snapshots go once the fixed `{prefix}-users.json` exists. The fixed `{prefix}-files.json` sidecar and its
 `.prev.json` are never deleted. Old dated `-files-{as_of}` snapshots are removed only by an explicit
 `export prune --apply --include-files` (not part of the nightly run), and only when the fixed sidecar parses.
