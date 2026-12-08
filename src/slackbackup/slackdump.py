@@ -183,10 +183,11 @@ def search_messages(query_terms: list[str], out_dir: Path) -> bool:
     return _run(["search", "messages", "-o", str(out_dir), *query_terms]).returncode == 0
 
 
-def archive(channel_id: str, out_dir: Path, time_from: str | None = None) -> None:
+def archive(channel_id: str, out_dir: Path, time_from: str | None = None, timeout: float | None = None) -> None:
     """`time_from` (YYYY-MM-DDTHH:MM:SS, UTC) limits the fetch to messages at
     or after it - used by the untracked-private-channel activity probe
-    (sat-ate); the normal backup path leaves it None."""
+    (sat-ate); the normal backup path leaves it None. `timeout` overrides
+    the (long) archive timeout for such short probes."""
     # -channel-users: skip fetching the full workspace user directory into
     # this channel's own S_USER table - confirmed (sat-c69) to dominate
     # archive/resume time on a large workspace (11k+ users, ~150-250s/channel
@@ -196,7 +197,7 @@ def archive(channel_id: str, out_dir: Path, time_from: str | None = None) -> Non
     time_args = ["-time-from", time_from] if time_from else []
     result = _run(
         ["archive", "-channel-users", *time_args, "-o", str(out_dir), channel_id],
-        timeout=ARCHIVE_TIMEOUT_SECONDS,
+        timeout=timeout or ARCHIVE_TIMEOUT_SECONDS,
     )
     if result.returncode != 0:
         raise SlackdumpError(f"slackdump archive failed: {result.stderr}")

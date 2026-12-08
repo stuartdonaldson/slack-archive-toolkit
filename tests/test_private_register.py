@@ -180,7 +180,7 @@ def test_render_script_activity_phrases():
 
 
 def _fake_archive(messages, seen):
-    def archive(channel_id, out_dir, time_from=None):
+    def archive(channel_id, out_dir, time_from=None, timeout=None):
         seen.update(channel_id=channel_id, out_dir=out_dir, time_from=time_from)
         conn = sqlite3.connect(out_dir / "slackdump.sqlite")
         conn.execute("CREATE TABLE MESSAGE (ts TEXT)")
@@ -191,10 +191,10 @@ def _fake_archive(messages, seen):
 
 def test_probe_activity_counts_reports_last_and_keeps_nothing(monkeypatch):
     seen = {}
-    monkeypatch.setattr(private_logic.slackdump, "archive", _fake_archive(["1764288000.0", "1764374400.0"], seen))
+    monkeypatch.setattr(private_logic.slackdump, "archive", _fake_archive(["1796000000.0", "1796100000.0"], seen))
     now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
     result = private_logic.probe_activity("w", "C1", 90, now)
-    assert result == {"count": 2, "last": "2025-11-29"}
+    assert result == {"count": 2, "last": "2026-12-01"}
     assert seen["time_from"] == "2026-09-09T12:00:00"
     assert not seen["out_dir"].exists()  # throwaway directory removed
 
@@ -215,3 +215,30 @@ def test_attach_activity_orders_live_first_newest_first(monkeypatch):
     monkeypatch.setattr(private_logic, "probe_activity", lambda ws, cid, days, now=None: results[cid])
     rows = [{"id": f"C{i}", "name": f"n{i}", "workspace": "w"} for i in (1, 2, 3, 4)]
     assert [r["id"] for r in private_logic.attach_activity(rows, 90)] == ["C3", "C2", "C1", "C4"]
+
+
+def test_attach_activity_survives_a_workspace_that_cannot_be_selected(monkeypatch):
+    def select(ws):
+        if ws == "bad":
+            raise SystemExit(1)
+    monkeypatch.setattr(private_logic.slackdump, "select_workspace_or_die", select)
+    monkeypatch.setattr(private_logic, "probe_activity", lambda ws, cid, days, now=None: {"count": 1, "last": "2026-12-01"})
+    rows = [{"id": "C1", "name": "a", "workspace": "bad"}, {"id": "C2", "name": "b", "workspace": "ok"}]
+    out = {r["id"]: r["activity"] for r in private_logic.attach_activity(rows, 90)}
+    assert out == {"C1": None, "C2": {"count": 1, "last": "2026-12-01"}}
+
+
+def test_attach_activity_tolerates_count_without_last(monkeypatch):
+    monkeypatch.setattr(private_logic.slackdump, "select_workspace_or_die", lambda ws: None)
+    monkeypatch.setattr(private_logic, "probe_activity", lambda ws, cid, days, now=None: {"count": 2, "last": None})
+    assert len(private_logic.attach_activity([{"id": "C1", "name": "a", "workspace": "w"}], 90)) == 1
+
+
+def test_probe_activity_swallows_unexpected_errors_and_passes_short_timeout(monkeypatch):
+    seen = {}
+    def archive(channel_id, out_dir, time_from=None, timeout=None):
+        seen["timeout"] = timeout
+        raise ValueError("odd")
+    monkeypatch.setattr(private_logic.slackdump, "archive", archive)
+    assert private_logic.probe_activity("w", "C1", 90) is None
+    assert seen["timeout"] == private_logic.PROBE_TIMEOUT_SECONDS < 600

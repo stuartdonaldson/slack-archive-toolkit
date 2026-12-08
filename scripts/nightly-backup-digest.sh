@@ -143,9 +143,12 @@ rsync -a \
     # Wednesday only: also probes each channel for recent messages (one small
     # slackdump call per channel, ~90 days, nothing kept) so stale channels
     # can be told from live ones (sat-ate).
-    UNTRACKED_ACTIVITY=""
-    [ "$(date +%u)" = "3" ] && UNTRACKED_ACTIVITY="--activity"
-    ./slackbackup private report-untracked '*' --private-file private.json --channels-file channels.json $UNTRACKED_ACTIVITY
+    # UNTRACKED_ACTIVITY=1 forces it on any day (testing / manual rerun).
+    UNTRACKED_ARGS=()
+    if [ "$(date +%u)" = "3" ] || [ -n "${UNTRACKED_ACTIVITY:-}" ]; then
+        UNTRACKED_ARGS=(--activity)
+    fi
+    ./slackbackup private report-untracked '*' --private-file private.json --channels-file channels.json "${UNTRACKED_ARGS[@]}"
     echo "----- private report-untracked exited $? -----"
 
     ./slackbackup backup run private.json "$ARCHIVE_ROOT" --thread-scan "$THREAD_SCAN"

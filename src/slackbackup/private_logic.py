@@ -20,7 +20,6 @@ never rewritten: `kind` carries the type instead.
 from __future__ import annotations
 
 import shlex
-import sqlite3
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -148,6 +147,9 @@ def untracked_private_channels(
     return sorted(rows, key=lambda r: (r["workspace"], r["name"]))
 
 
+PROBE_TIMEOUT_SECONDS = 180  # one channel's recent window; a hung call must not stall the nightly run
+
+
 def probe_activity(workspace: str, channel_id: str, days: int, now: datetime | None = None) -> dict | None:
     """Recent activity of one channel: archives only the last `days` days
     into a throwaway directory (nothing is kept) and reads the result.
@@ -158,13 +160,13 @@ def probe_activity(workspace: str, channel_id: str, days: int, now: datetime | N
     since = (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
     try:
         with tempfile.TemporaryDirectory(prefix="slackbackup-probe-") as tmp:
-            slackdump.archive(channel_id, Path(tmp), time_from=since)
+            slackdump.archive(channel_id, Path(tmp), time_from=since, timeout=PROBE_TIMEOUT_SECONDS)
             db = Path(tmp) / "slackdump.sqlite"
             if not db.exists():
                 return {"count": 0, "last": None}
             count = backup_logic._message_count(db)
             last = backup_logic._max_message_ts(db) if count else None
-    except (slackdump.SlackdumpError, sqlite3.Error, OSError):
+    except Exception:  # one unprobeable channel must never abort the report
         return None
     return {"count": count, "last": last[:10] if last else None}
 
@@ -173,22 +175,22 @@ def attach_activity(rows: list[dict], days: int, now: datetime | None = None) ->
     """Adds an "activity" key (probe_activity's result) to each row, probing
     one channel at a time, and re-sorts: channels with recent messages first
     (newest last-message first), the rest by (workspace, name)."""
-    selected = None
+    selected, selected_ok = None, False
     for row in rows:
         if row["workspace"] != selected:
-            slackdump.select_workspace_or_die(row["workspace"])
             selected = row["workspace"]
-        row["activity"] = probe_activity(row["workspace"], row["id"], days, now)
-    def key(row):
-        act = row["activity"]
-        live = bool(act and act["count"])
-        return (0 if live else 1, "" if not live else _invert(act["last"]), row["workspace"], row["name"])
-    return sorted(rows, key=key)
-
-
-def _invert(date_str: str) -> str:
-    """Sort key making a later ISO date sort first."""
-    return "".join(chr(ord("9") - ord(c) + ord("0")) if c.isdigit() else c for c in date_str)
+            try:
+                slackdump.select_workspace_or_die(selected)
+                selected_ok = True
+            except SystemExit:  # an expired session in one workspace must not lose the whole report
+                selected_ok = False
+        row["activity"] = probe_activity(row["workspace"], row["id"], days, now) if selected_ok else None
+    rows = sorted(rows, key=lambda r: (r["workspace"], r["name"]))
+    live = [r for r in rows if r["activity"] and r["activity"]["count"]]
+    rest = [r for r in rows if r not in live]
+    # stable sort: newest last-message first, ties keep (workspace, name) order
+    live.sort(key=lambda r: r["activity"]["last"] or "", reverse=True)
+    return live + rest
 
 
 def _one_line(text: str) -> str:

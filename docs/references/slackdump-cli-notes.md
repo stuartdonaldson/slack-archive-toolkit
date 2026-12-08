@@ -270,3 +270,10 @@ target. Empirically verified (SlackBackup-d02):
 | `list channels -member-only` | seconds | low |
 | `list channels` (no member-only) | **minutes** (4m20s / 464 channels observed) | **high** — expect rate-limit backoff |
 | per-channel "latest message" lookup, repeated across many channels | 1 API call × channel count | **high** if channel count is large |
+
+## `archive -time-from` / `-time-to` (sat-ate)
+
+`-time-from YYYY-MM-DDTHH:MM:SS` limits an archive to messages at or after the timestamp; per
+`slackdump help archive` both flags are **UTC**. `-time-to` defaults to now. The untracked-private-
+channel activity probe (`private report-untracked --activity`) uses `-time-from` with a short
+timeout, into a throwaway directory.
