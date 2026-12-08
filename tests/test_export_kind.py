@@ -34,7 +34,7 @@ ENTRIES = [
     {"id": "C2", "name": "mpdm-x--y-1", "workspace": "f3a", "kind": "dm"},
     {"id": "C3", "name": "secret", "workspace": "f3a", "kind": "private_channel"},
     {"id": "C4", "name": "general", "workspace": "f3a", "kind": "public_channel"},
-    {"id": "C5", "name": "oldshape", "workspace": "f3a"},  # channels.json shape: no kind
+    {"id": "C5", "name": "oldshape", "workspace": "f3a"},  # hand-added, no kind: private register default
     {"id": "D6", "name": "dm-U0Y", "workspace": "f3a"},  # old dms.json shape: no kind
     {"id": "D7", "name": "no-archive", "workspace": "f3a", "kind": "dm"},
 ]
@@ -52,7 +52,7 @@ def _check(by_id):
     assert by_id["C3"]["kind"] == "private_channel"
     assert by_id["C3"]["participants"] == FIXTURE_AUTHORS
     assert by_id["C4"]["kind"] == "public_channel" and "participants" not in by_id["C4"]
-    assert by_id["C5"]["kind"] == "public_channel" and "participants" not in by_id["C5"]
+    assert by_id["C5"]["kind"] == "private_channel" and by_id["C5"]["participants"] == FIXTURE_AUTHORS
     assert by_id["D6"]["kind"] == "dm" and "U0Y" in by_id["D6"]["participants"]
     assert by_id["D7"]["status"] == "missing_archive"
     assert by_id["D7"]["kind"] == "dm" and by_id["D7"]["participants"] == []
@@ -106,6 +106,30 @@ def test_sharded_gather_kind_and_participants_incl_resume(tmp_path):
     )
     assert calls == ["secret"]
     _check({c["channel_id"]: c for c in meta})
+
+    # a marker holding [] (written while the channel was public) is re-read too
+    calls.clear()
+    (spill / "done" / "f3a__C3").write_text("[]")
+    meta, *_ = export_logic.gather_and_shard_digest_data(
+        *args, counting, tmp_path / "empty-cache", None, _STUB_PROFILES_DOC, spill, resume=True,
+    )
+    assert calls == ["secret"]
+    _check({c["channel_id"]: c for c in meta})
+
+
+def test_channels_json_entries_stay_public_even_when_named_dm(tmp_path):
+    # channels.json shape: no kind anywhere -> nothing becomes a dm by name alone
+    channels_file, archive_root = _setup(tmp_path, [
+        {"id": "C8", "name": "dm-requests", "workspace": "f3a"},
+        {"id": "C9", "name": "general", "workspace": "f3a"},
+    ])
+    doc = export_logic.build_digest(
+        channels_file, archive_root, "f3*", None, "2026-06-23", _fake_convert,
+        catalog_cache_dir=tmp_path / "empty-cache", profiles_doc=_STUB_PROFILES_DOC,
+    )
+    for cid in ("C8", "C9"):
+        rec = _by_id(doc)[cid]
+        assert rec["kind"] == "public_channel" and "participants" not in rec
 
 
 def test_user_index_resolves_participants(tmp_path):

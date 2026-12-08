@@ -33,7 +33,7 @@ filter to write or get wrong.
 | `private_channel` | Private channel the account is a member of | `private add` (opt-in only) |
 | `public_channel` | `channels.json` entries; field optional there | `channel register` |
 
-`channel_logic.entry_kind()` derives a missing kind: id `D*` or name `mpdm-*`/`dm-*` → `dm`;
+`channel_logic.entry_kind()` derives a missing kind: id `D*` or name `mpdm-*` → `dm` (a `dm-` name alone never makes a DM);
 otherwise `private_channel` when loading `private.json` (`private_logic.load`) and
 `public_channel` elsewhere. `channel_logic.validate()` rejects an unknown `kind` value. The
 register `name` is the archive directory slug (`backup_logic.channel_dir()`) and is never renamed;

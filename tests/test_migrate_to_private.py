@@ -93,3 +93,24 @@ def test_source_survives_when_target_not_written(tree, monkeypatch):
     with pytest.raises(OSError):
         mig.main(_argv(tree))
     assert _snapshot(tree) == before
+
+
+def test_refuses_to_empty_channels_json(tree):
+    (tree / "channels.json").write_text(json.dumps([{"id": "CIT", "name": "admin-itqs", "workspace": "f3pugetsound"}]))
+    before = _snapshot(tree)
+    assert mig.main(_argv(tree)) == 1
+    assert _snapshot(tree) == before
+
+
+def test_job_channels_file_rewritten_only_for_exact_dms_json(tree):
+    job = {k: v for k, v in JOB.items() if k != "channels_file"}
+    (tree / "jobs" / "f3-dm-digest.json").write_text(json.dumps(job))
+    assert mig.main(_argv(tree)) == 0
+    assert "channels_file" not in json.loads((tree / "jobs" / "f3-private-digest.json").read_text())
+
+
+def test_old_dms_json_with_dm_prefixed_private_channel_is_not_a_dm(tree):
+    (tree / "dms.json").write_text(json.dumps([{"id": "C5", "name": "dm-planning", "workspace": "w"}]))
+    assert mig.main(_argv(tree)) == 0
+    kinds = {e["id"]: e["kind"] for e in json.loads((tree / "private.json").read_text())}
+    assert kinds["C5"] == "private_channel"

@@ -27,9 +27,11 @@ KINDS = (KIND_DM, KIND_PRIVATE_CHANNEL, KIND_PUBLIC_CHANNEL)
 
 
 def looks_like_dm(entry: dict) -> bool:
-    """A 1:1 DM (id D*, name dm-<user>) or group DM (name mpdm-...)."""
+    """A 1:1 DM (id D*) or group DM (name mpdm-...). A `dm-` name alone is
+    not evidence: a synthesized dm-<user> name always sits on a D* id, while
+    a channel may legitimately be named dm-something."""
     name = entry.get("name") or ""
-    return str(entry.get("id") or "").startswith("D") or name.startswith(("mpdm-", "dm-"))
+    return str(entry.get("id") or "").startswith("D") or name.startswith("mpdm-")
 
 
 def entry_kind(entry: dict, default: str = KIND_PUBLIC_CHANNEL) -> str:

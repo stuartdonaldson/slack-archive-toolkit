@@ -19,6 +19,7 @@ never rewritten: `kind` carries the type instead.
 """
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,7 +33,7 @@ def _now_iso() -> str:
 
 def load(private_file: Path) -> list[dict]:
     """channel_logic.load plus a derived `kind` for entries that predate the
-    field (id D* or mpdm-/dm- name -> dm, else private_channel). Missing
+    field (id D* or mpdm- name -> dm, else private_channel). Missing
     file -> []. The derived kind is in-memory until the file is next saved."""
     entries = channel_logic.load(private_file)
     return [{**e, "kind": channel_logic.entry_kind(e, default=KIND_PRIVATE_CHANNEL)} for e in entries]
@@ -81,6 +82,12 @@ def register_matching(
         slackdump.select_workspace_or_die(workspace)
         raw_dms = slackdump.list_dms(include_group=include_group)
         live_ids = {dm["id"] for dm in raw_dms}
+        if not live_ids and any(e["workspace"] == workspace and e["kind"] == KIND_DM for e in entries):
+            # An empty listing while DMs are tracked is far likelier a
+            # transient slackdump/auth failure than every DM closing at once.
+            print(f"private register-matching: WARNING {workspace}: empty DM listing; "
+                  "pruning skipped for this workspace", file=sys.stderr)
+            continue
 
         for dm in raw_dms:
             if (dm["id"], workspace) in existing:
@@ -169,7 +176,7 @@ def add(
         if (channel_id, workspace) in _tracked_ids(path):
             raise ChannelError(f"'{channel['name']}' ({channel_id}) in '{workspace}' is already tracked in {path}")
 
-    entries = channel_logic.load(private_file)
+    entries = load(private_file)
     entries.append({"id": channel_id, "name": channel["name"], "workspace": workspace, "kind": KIND_PRIVATE_CHANNEL})
     channel_logic.save(private_file, entries)
     catalog_logic.set_registered_at(cache_dir, workspace, channel_id, _now_iso())

@@ -2,7 +2,7 @@
 """One-time migration to the private register (sat-060).
 
   1. dms.json -> private.json, every entry gaining `kind` (id D* or
-     mpdm-/dm- name -> dm, else private_channel). Names/ids are unchanged
+     mpdm- name -> dm, else private_channel). Names/ids are unchanged
      (the name is the archive directory slug), so ~/slack-backups needs no move.
   2. each --move-from-channels WORKSPACE/NAME entry (default
      f3pugetsound/admin-itqs) moves from channels.json into private.json as
@@ -70,6 +70,9 @@ def migrate(
             entries.append({"id": hit["id"], "name": name, "workspace": workspace, "kind": "private_channel"})
         say(f"{tag}move {spec} ({hit['id']}) from {channels_file} to {private_file} as private_channel")
 
+    if moved and len(moved) == len(channels):
+        return 1, [f"ERROR: moving {', '.join(move_from_channels)} would leave {channels_file} empty (nothing changed)"]
+
     # --- 3. job file
     old_job, new_job = jobs_dir / OLD_JOB, jobs_dir / NEW_JOB
     job_doc = None
@@ -77,11 +80,13 @@ def migrate(
         return 1, [f"ERROR: both {old_job} and {new_job} exist; resolve by hand (nothing changed)"]
     if old_job.exists():
         job_doc = json.loads(old_job.read_text())
-        job_doc["channels_file"] = str(job_doc.get("channels_file", "")).replace("dms.json", "private.json")
+        cf = job_doc.get("channels_file")
+        if isinstance(cf, str) and Path(cf).name == "dms.json":
+            job_doc["channels_file"] = str(Path(cf).with_name("private.json"))
         for key in ("out", "users_out", "files_out"):
             if key in job_doc:
                 job_doc[key] = job_doc[key].replace("f3-dm-", "f3-private-")
-        say(f"{tag}write {new_job} (channels_file={job_doc['channels_file']}) and remove {old_job}")
+        say(f"{tag}write {new_job} (channels_file={job_doc.get('channels_file')}) and remove {old_job}")
     else:
         say(f"{old_job} not present (already migrated or no job)")
 

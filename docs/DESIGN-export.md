@@ -565,7 +565,7 @@ the old merged `description`.
 v7 (sat-060, `docs/adr/0010-digest-v7-conversation-kind-and-participants.md`) is additive. Every
 `channels[]` record gains `kind`: `dm` (1:1 and group DMs) | `private_channel` | `public_channel`.
 It comes from the tracked-list entry's own `kind`; an entry without one is `dm` when DM-shaped (id
-`D*`, name `dm-*`/`mpdm-*`) and `public_channel` otherwise, so every `channels.json` entry is
+`D*`, or name `mpdm-*`) and `public_channel` otherwise, so every `channels.json` entry is
 `public_channel` and an old `dms.json`-shape entry still loads. Records of kind `dm` and
 `private_channel` also carry `participants`: sorted user ids of everyone who authored a message
 anywhere in the conversation's local archive (not limited to `export_scope`), plus, for a 1:1 DM

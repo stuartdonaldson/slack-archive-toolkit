@@ -38,11 +38,28 @@ def test_register_matching_never_prunes_private_channels(tmp_path, monkeypatch):
         {"id": "CPRIV", "name": "secret", "workspace": "f3pugetsound", "kind": "private_channel"},
         {"id": "CKIND", "name": "oldshape", "workspace": "f3pugetsound"},  # no kind -> private_channel
     ])
-    _patch_listing(monkeypatch, [])  # nothing live: every dm pruned, nothing else
+    _patch_listing(monkeypatch, [{"id": "D9", "name": "", "is_im": True, "user": "U9"}])  # D1 gone
     result = private_logic.register_matching("f3pugetsound", private_file)
     assert [e["id"] for e in result["removed"]] == ["D1"]
     saved = json.loads(private_file.read_text())
-    assert [(e["id"], e["kind"]) for e in saved] == [("CPRIV", "private_channel"), ("CKIND", "private_channel")]
+    assert [(e["id"], e["kind"]) for e in saved] == [("CPRIV", "private_channel"), ("CKIND", "private_channel"), ("D9", "dm")]
+
+
+def test_empty_dm_listing_prunes_nothing(tmp_path, monkeypatch, capsys):
+    private_file = tmp_path / "private.json"
+    entries = [{"id": "D1", "name": "dm-U1", "workspace": "f3pugetsound", "kind": "dm"}]
+    write_json(private_file, entries)
+    _patch_listing(monkeypatch, [])  # transient failure shape
+    result = private_logic.register_matching("f3pugetsound", private_file)
+    assert result["removed"] == []
+    assert json.loads(private_file.read_text()) == entries
+    assert "empty DM listing" in capsys.readouterr().err
+
+
+def test_dm_prefixed_channel_name_is_not_a_dm():
+    entry = {"id": "C7", "name": "dm-planning", "workspace": "w"}
+    assert channel_logic.entry_kind(entry) == "public_channel"
+    assert channel_logic.entry_kind(entry, default="private_channel") == "private_channel"
 
 
 def test_load_derives_kind_for_old_shape_entries(tmp_path):
@@ -98,6 +115,15 @@ def test_add_appends_private_channel_entry(tmp_path, monkeypatch):
     assert private_logic.add("w", "#new-priv", private_file, channels_file) == ("C3", "new-priv")
     assert json.loads(private_file.read_text()) == [
         {"id": "C3", "name": "new-priv", "workspace": "w", "kind": "private_channel"}]
+
+
+def test_add_persists_derived_kind_of_existing_entries(tmp_path, monkeypatch):
+    private_file, channels_file = tmp_path / "private.json", tmp_path / "channels.json"
+    write_json(private_file, [{"id": "D1", "name": "dm-U1", "workspace": "w"},
+                              {"id": "C2", "name": "old-priv", "workspace": "w"}])
+    _patch_catalog(monkeypatch, {"w": _catalog([("C3", "new-priv", True, True)])})
+    private_logic.add("w", "new-priv", private_file, channels_file)
+    assert [e["kind"] for e in json.loads(private_file.read_text())] == ["dm", "private_channel", "private_channel"]
 
 
 @pytest.mark.parametrize("query,needle", [

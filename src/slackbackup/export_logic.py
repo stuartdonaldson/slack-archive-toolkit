@@ -548,7 +548,17 @@ def resolve_job_out(out_template: str | Path, as_of: str, month: str | None = No
 
 
 def select_channels(channels_file: Path, workspace_glob: str = "f3*") -> list[dict]:
+    """Entries of `channels_file` in `workspace_glob`. A file in which any
+    entry carries kind dm/private_channel is a private register (sat-060):
+    its kind-less entries are stamped with the private default, so a
+    hand-added private entry is never exported as public_channel."""
     entries = json.loads(channels_file.read_text())
+    private_kinds = (channel_logic.KIND_DM, channel_logic.KIND_PRIVATE_CHANNEL)
+    if any(e.get("kind") in private_kinds for e in entries):
+        entries = [
+            {**e, "kind": channel_logic.entry_kind(e, default=channel_logic.KIND_PRIVATE_CHANNEL)}
+            for e in entries
+        ]
     return [e for e in entries if selector_logic.matches_selector(workspace_glob, e["workspace"])]
 
 
@@ -1849,13 +1859,15 @@ def gather_and_shard_digest_data(
             done_marker = _spill_done_marker(spill_dir, workspace, channel_id)
             resumed = resume and done_marker.exists()
             if resumed and "participants" in conv_fields:
-                # Markers written before sat-060 are empty: re-read the
-                # archive rather than publish an empty participant list.
+                # Markers written before sat-060 are empty, and a marker
+                # holding [] was written while the channel was public (e.g.
+                # admin-itqs before migration): re-read the archive rather
+                # than publish an empty participant list.
                 try:
                     stored = json.loads(done_marker.read_text() or "null")
                 except json.JSONDecodeError:
                     stored = None
-                if isinstance(stored, list):
+                if isinstance(stored, list) and stored:
                     conv_fields["participants"] = sorted(set(stored) | set(conv_fields["participants"]))
                 else:
                     resumed = False

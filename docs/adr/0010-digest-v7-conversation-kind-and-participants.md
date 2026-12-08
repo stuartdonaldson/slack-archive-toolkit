@@ -18,7 +18,7 @@ prefix would move archive directories; the type is carried in a field instead.
 gains:
 
 - `kind`: `dm` (1:1 and group DMs), `private_channel`, or `public_channel`. Taken from the
-  register entry; absent in the register, a DM-shaped entry (id `D*`, name `dm-*`/`mpdm-*`) is `dm`
+  register entry; absent in the register, a DM-shaped entry (id `D*`, or name `mpdm-*`) is `dm`
   and anything else `public_channel`.
 - `participants` (only `dm` and `private_channel` records): sorted user ids of every author of a
   message anywhere in the conversation's local archive (not limited to `export_scope`), plus the
