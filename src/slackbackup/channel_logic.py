@@ -20,6 +20,30 @@ class ChannelError(RuntimeError):
     pass
 
 
+KIND_DM = "dm"
+KIND_PRIVATE_CHANNEL = "private_channel"
+KIND_PUBLIC_CHANNEL = "public_channel"
+KINDS = (KIND_DM, KIND_PRIVATE_CHANNEL, KIND_PUBLIC_CHANNEL)
+
+
+def looks_like_dm(entry: dict) -> bool:
+    """A 1:1 DM (id D*, name dm-<user>) or group DM (name mpdm-...)."""
+    name = entry.get("name") or ""
+    return str(entry.get("id") or "").startswith("D") or name.startswith(("mpdm-", "dm-"))
+
+
+def entry_kind(entry: dict, default: str = KIND_PUBLIC_CHANNEL) -> str:
+    """The conversation kind of one tracked-list entry. An explicit valid
+    `kind` wins. Without one (channels.json, or a register written before
+    sat-060): a DM-shaped entry is `dm`, anything else is `default` - the
+    private register passes KIND_PRIVATE_CHANNEL, channels.json readers
+    leave the public default."""
+    kind = entry.get("kind")
+    if kind in KINDS:
+        return kind
+    return KIND_DM if looks_like_dm(entry) else default
+
+
 _GLOB_CHARS = set("*?[")
 
 
@@ -49,6 +73,8 @@ def validate(channels_file: Path) -> list[dict]:
                     f"{channels_file} is not valid — expected a non-empty array of "
                     '{"id": string, "name": string, "workspace": string}'
                 )
+        if "kind" in entry and entry["kind"] not in KINDS:
+            raise ChannelError(f"{channels_file} has an entry with invalid kind {entry['kind']!r}; expected one of {KINDS}")
     return data
 
 
