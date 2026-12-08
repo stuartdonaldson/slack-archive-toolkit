@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Callable, AbstractSet
 from zoneinfo import ZoneInfo
 
-from . import catalog_logic, channel_lock, selector_logic
+from . import catalog_logic, channel_lock, channel_logic, selector_logic
 from .slackdump import SlackdumpError, list_users as _default_list_users_fn
 from .handlers import f3 as _default_handler
 
@@ -1503,6 +1503,27 @@ def _build_workspace_activity_index(channels_meta: list[dict], activity_by_chann
     return index
 
 
+def _conversation_fields(entry: dict, all_messages: list[dict] | None = None) -> dict:
+    """`kind` (and, for dm/private_channel, `participants`) for one digest
+    channel record (sat-060). `kind` is the register entry's own, or derived
+    when absent (channel_logic.entry_kind: DM-shaped -> dm, else
+    public_channel, so a channels.json entry never gains participants).
+    `participants` = sorted user ids of every author in the conversation's
+    whole local archive (`all_messages`, not the export_scope slice) plus,
+    for a 1:1 DM named dm-<user>, the counterpart id; without messages
+    (missing/locked/failed archive) only the counterpart is known."""
+    kind = channel_logic.entry_kind(entry)
+    fields: dict = {"kind": kind}
+    if kind == channel_logic.KIND_PUBLIC_CHANNEL:
+        return fields
+    ids = {m["user"] for m in all_messages or () if m.get("user")}
+    name = entry.get("name") or ""
+    if kind == channel_logic.KIND_DM and name.startswith("dm-") and len(name) > 3:
+        ids.add(name[3:])
+    fields["participants"] = sorted(ids)
+    return fields
+
+
 def _gather_digest_data(
     channels_file: Path,
     archive_root: Path,
@@ -1577,6 +1598,7 @@ def _gather_digest_data(
         if workspace not in catalog_cache:
             catalog_cache[workspace] = catalog_logic.load(catalog_cache_dir, workspace)
         channel_info = _channel_context(catalog_cache[workspace], channel_id)
+        conv_fields = _conversation_fields(entry)
 
         channel_dir = archive_root / workspace / channel
         if not (channel_dir / "slackdump.sqlite").exists():
@@ -1584,7 +1606,7 @@ def _gather_digest_data(
                 {
                     "workspace": workspace, "channel": channel, "channel_id": channel_id,
                     "status": "missing_archive", "channel_url": digest_channel_url(workspace, channel_id),
-                    "files": [], **channel_info,
+                    "files": [], **channel_info, **conv_fields,
                 }
             )
             continue
@@ -1612,7 +1634,7 @@ def _gather_digest_data(
                 {
                     "workspace": workspace, "channel": channel, "channel_id": channel_id,
                     "status": "locked", "channel_url": digest_channel_url(workspace, channel_id),
-                    "files": [], **channel_info,
+                    "files": [], **channel_info, **conv_fields,
                 }
             )
             continue
@@ -1627,7 +1649,7 @@ def _gather_digest_data(
                 {
                     "workspace": workspace, "channel": channel, "channel_id": channel_id,
                     "status": "convert_failed", "channel_url": digest_channel_url(workspace, channel_id),
-                    "files": [], **channel_info,
+                    "files": [], **channel_info, **conv_fields,
                 }
             )
             continue
@@ -1641,6 +1663,7 @@ def _gather_digest_data(
         # (see §9's "currently corrupt activity counts").
         canvas_events_by_file = _extract_canvas_modification_events(all_messages, channel, channel_id)
         all_messages = [m for m in all_messages if m.get("subtype") != "tabbed_canvas_updated"]
+        conv_fields = _conversation_fields(entry, all_messages)
 
         cleaned = select_messages_in_range(all_messages, users_map, from_epoch, to_epoch, channel_dir=channel_dir)
         for msg in cleaned:
@@ -1662,7 +1685,7 @@ def _gather_digest_data(
             {
                 "workspace": workspace, "channel": channel, "channel_id": channel_id,
                 "status": "ok", "channel_url": digest_channel_url(workspace, channel_id, team_id),
-                "files": [_digest_file_view(f) for f in files_full], **channel_info,
+                "files": [_digest_file_view(f) for f in files_full], **channel_info, **conv_fields,
             }
         )
 
@@ -1810,6 +1833,7 @@ def gather_and_shard_digest_data(
             if workspace not in catalog_cache:
                 catalog_cache[workspace] = catalog_logic.load(catalog_cache_dir, workspace)
             channel_info = _channel_context(catalog_cache[workspace], channel_id)
+            conv_fields = _conversation_fields(entry)
 
             channel_dir = archive_root / workspace / channel
             if not (channel_dir / "slackdump.sqlite").exists():
@@ -1817,13 +1841,24 @@ def gather_and_shard_digest_data(
                     {
                         "workspace": workspace, "channel": channel, "channel_id": channel_id,
                         "status": "missing_archive", "channel_url": digest_channel_url(workspace, channel_id),
-                        "files": [], **channel_info,
+                        "files": [], **channel_info, **conv_fields,
                     }
                 )
                 continue
 
             done_marker = _spill_done_marker(spill_dir, workspace, channel_id)
             resumed = resume and done_marker.exists()
+            if resumed and "participants" in conv_fields:
+                # Markers written before sat-060 are empty: re-read the
+                # archive rather than publish an empty participant list.
+                try:
+                    stored = json.loads(done_marker.read_text() or "null")
+                except json.JSONDecodeError:
+                    stored = None
+                if isinstance(stored, list):
+                    conv_fields["participants"] = sorted(set(stored) | set(conv_fields["participants"]))
+                else:
+                    resumed = False
 
             if resumed:
                 months_seen.update(_channel_months_on_disk(spill_dir, workspace, channel_id))
@@ -1841,7 +1876,7 @@ def gather_and_shard_digest_data(
                         {
                             "workspace": workspace, "channel": channel, "channel_id": channel_id,
                             "status": "locked", "channel_url": digest_channel_url(workspace, channel_id),
-                            "files": [], **channel_info,
+                            "files": [], **channel_info, **conv_fields,
                         }
                     )
                     continue
@@ -1869,7 +1904,7 @@ def gather_and_shard_digest_data(
                         {
                             "workspace": workspace, "channel": channel, "channel_id": channel_id,
                             "status": "locked", "channel_url": digest_channel_url(workspace, channel_id),
-                            "files": [], **channel_info,
+                            "files": [], **channel_info, **conv_fields,
                         }
                     )
                     continue
@@ -1880,13 +1915,14 @@ def gather_and_shard_digest_data(
                         {
                             "workspace": workspace, "channel": channel, "channel_id": channel_id,
                             "status": "convert_failed", "channel_url": digest_channel_url(workspace, channel_id),
-                            "files": [], **channel_info,
+                            "files": [], **channel_info, **conv_fields,
                         }
                     )
                     continue
 
                 canvas_events_by_file = _extract_canvas_modification_events(all_messages, channel, channel_id)
                 all_messages = [m for m in all_messages if m.get("subtype") != "tabbed_canvas_updated"]
+                conv_fields = _conversation_fields(entry, all_messages)
 
                 cleaned = select_messages_in_range(all_messages, users_map, from_epoch, to_epoch, channel_dir=channel_dir)
                 for msg in cleaned:
@@ -1914,7 +1950,7 @@ def gather_and_shard_digest_data(
                     _write_ndjson_line(files_fp, file_entry)
 
                 del cleaned, all_messages, users_map
-                done_marker.touch()
+                done_marker.write_text(json.dumps(conv_fields.get("participants", [])))
 
             # channels_meta's own files[] view (has_content only, no content)
             # is cheap (sqlite-only, no convert_fn) and reused from whichever
@@ -1923,7 +1959,7 @@ def gather_and_shard_digest_data(
                 {
                     "workspace": workspace, "channel": channel, "channel_id": channel_id,
                     "status": "ok", "channel_url": digest_channel_url(workspace, channel_id, team_id),
-                    "files": [_digest_file_view(f) for f in files_full], **channel_info,
+                    "files": [_digest_file_view(f) for f in files_full], **channel_info, **conv_fields,
                 }
             )
 
@@ -1983,6 +2019,11 @@ def _referenced_ids_for_slice(
         workspace = key[0]
         ids = _collect_referenced_ids(msgs, creator_by_key.get(key), files_by_key.get(key, []))
         referenced_ids_by_workspace.setdefault(workspace, set()).update(ids)
+    # A dm/private_channel record's `participants` must resolve in user_index
+    # even for a conversation with no messages in this slice (sat-060).
+    for meta in channels_meta_base:
+        if meta["status"] == "ok" and meta.get("participants"):
+            referenced_ids_by_workspace.setdefault(meta["workspace"], set()).update(meta["participants"])
     return referenced_ids_by_workspace
 
 

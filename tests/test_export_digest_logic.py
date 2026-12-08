@@ -963,7 +963,7 @@ def test_build_digest_channel_context_is_none_when_catalog_never_warmed(tmp_path
     meta = next(c for c in result["channels"] if c["channel_id"] == "C1")
     assert meta == {
         "workspace": "f3pugetsound", "channel": "helpdesk", "channel_id": "C1", "status": "ok",
-        "channel_url": "https://f3pugetsound.slack.com/archives/C1", "files": [],
+        "channel_url": "https://f3pugetsound.slack.com/archives/C1", "files": [], "kind": "public_channel",
         "topic": None, "description": None, "creator": None, "created_at": None,
         "root_message_count": 5, "reply_count": 3, "total_message_count": 8, "participant_count": 7,
         "first_message_utc": "2026-04-10T09:00:00Z", "last_message_utc": "2026-06-05T12:00:00Z",
@@ -1124,7 +1124,7 @@ def test_build_digest_missing_archive_is_soft_skip(tmp_path):
         {
             "workspace": "f3pugetsound", "channel": "helpdesk", "channel_id": "C1", "status": "missing_archive",
             "channel_url": "https://f3pugetsound.slack.com/archives/C1",
-            "files": [], "topic": None, "description": None, "creator": None, "created_at": None,
+            "files": [], "kind": "public_channel", "topic": None, "description": None, "creator": None, "created_at": None,
         }
     ]
     assert result["messages"] == []
