@@ -6,7 +6,10 @@ so tests can monkeypatch `_run` instead of mocking subprocess directly.
 from __future__ import annotations
 
 import json
+import shutil
+import sqlite3
 import subprocess
+import tempfile
 from pathlib import Path
 
 
@@ -268,5 +271,38 @@ def convert_export(channel_dir: Path, out_dir: Path) -> None:
     space) - "copy error: file ID=...: file does not exist" - even though
     file *metadata* in the message JSON is unaffected either way (sat-tdv)."""
     result = _run(["convert", "-f", "export", "-files=false", "-o", str(out_dir), str(channel_dir)])
+    if result.returncode != 0 and "empty users data base" in (result.stderr or ""):
+        result = _convert_with_stub_user(channel_dir, out_dir)
     if result.returncode != 0:
         raise SlackdumpError(f"slackdump convert -f export failed: {result.stderr}")
+
+
+def _convert_with_stub_user(channel_dir: Path, out_dir: Path) -> subprocess.CompletedProcess:
+    """Retry convert on a temp COPY of the archive with one stub S_USER row.
+
+    -channel-users only stores users that authored messages; a channel whose
+    messages are all bot posts (no `user` field) leaves S_USER empty and
+    convert refuses ("empty users data base"), dropping real messages from
+    every digest (sat-1aq). The real archive is never modified. The stub is
+    never matched by a message, so it only satisfies convert's non-empty check.
+    """
+    src = channel_dir / "slackdump.sqlite"
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copy2(src, Path(tmp) / "slackdump.sqlite")
+        conn = sqlite3.connect(Path(tmp) / "slackdump.sqlite")
+        try:
+            # convert reads users only from type-3 (users) chunks.
+            sess = conn.execute("SELECT MIN(SESSION_ID) FROM CHUNK").fetchone()[0] or 1
+            cur = conn.execute(
+                "INSERT INTO CHUNK (UNIX_TS, SESSION_ID, TYPE_ID, NUM_REC, FINAL) VALUES (0, ?, 3, 1, 1)",
+                (sess,),
+            )
+            conn.execute(
+                "INSERT INTO S_USER (ID, CHUNK_ID, IDX, USERNAME, DATA) VALUES (?, ?, 0, ?, ?)",
+                ("U00STUBUSER", cur.lastrowid, "stub",
+                 json.dumps({"id": "U00STUBUSER", "name": "stub", "deleted": False}).encode()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return _run(["convert", "-f", "export", "-files=false", "-o", str(out_dir), tmp])

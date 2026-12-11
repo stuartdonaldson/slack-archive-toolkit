@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import subprocess
 
 from slackbackup import slackdump
@@ -401,3 +402,43 @@ def test_archive_time_from_is_passed_only_when_given(monkeypatch, tmp_path):
     args = captured["args"]
     assert args[args.index("-time-from") + 1] == "2026-09-09T12:00:00"
     assert args[-1] == "C1"
+
+
+def test_convert_export_retries_with_stub_user_on_empty_users(monkeypatch, tmp_path):
+    # sat-1aq: all-bot-message channel -> empty S_USER -> convert refuses.
+    # Retry on a temp copy with a stub users chunk; the real archive is untouched.
+    import sqlite3
+    channel_dir = tmp_path / "ws" / "chan"
+    channel_dir.mkdir(parents=True)
+    db = channel_dir / "slackdump.sqlite"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """CREATE TABLE CHUNK (ID INTEGER PRIMARY KEY, UNIX_TS INTEGER NOT NULL, SESSION_ID INTEGER NOT NULL,
+            TYPE_ID SMALLINT NOT NULL, NUM_REC INTEGER NOT NULL DEFAULT 0, FINAL SMALLINT NOT NULL DEFAULT 0);
+           CREATE TABLE S_USER (ID TEXT NOT NULL, CHUNK_ID INTEGER NOT NULL, IDX INTEGER NOT NULL,
+            USERNAME TEXT NOT NULL, DATA BLOB NOT NULL);
+           INSERT INTO CHUNK (UNIX_TS, SESSION_ID, TYPE_ID) VALUES (0, 1, 0);"""
+    )
+    conn.commit()
+    conn.close()
+
+    calls = []
+
+    def _run(args, timeout=None):
+        calls.append(args)
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="empty users data base")
+        src = Path(args[-1]) / "slackdump.sqlite"
+        c = sqlite3.connect(src)
+        assert c.execute("SELECT COUNT(*) FROM S_USER").fetchone()[0] == 1
+        assert c.execute("SELECT COUNT(*) FROM CHUNK WHERE TYPE_ID = 3").fetchone()[0] == 1
+        c.close()
+        return _fake_completed("")
+
+    monkeypatch.setattr(slackdump, "_run", _run)
+    slackdump.convert_export(channel_dir, tmp_path / "out")
+
+    assert len(calls) == 2
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT COUNT(*) FROM S_USER").fetchone()[0] == 0  # real archive untouched
+    c.close()
