@@ -16,6 +16,9 @@ source "$SCRIPT_DIR/lib/preflight_helpers.sh"
 
 CHANNELS_FILE="${1:-channels.json}"
 SLACKDUMP_BIN="${SLACKDUMP_BIN:-slackdump}"
+# Probe timeout in seconds. The probe lists only mpim channels (cheap, ~1s) but a
+# rate-limited workspace can still sleep 30s+ per retry (sat-cp3).
+PROBE_TIMEOUT="${PREFLIGHT_TIMEOUT:-180}"
 TOKENS_FILE="${SLACKDUMP_TOKENS:-$HOME/.slackdump-tokens.json}"
 
 echo "----- auth pre-flight $(date -u +%Y-%m-%dT%H:%M:%SZ) -----"
@@ -39,16 +42,22 @@ fi
 
 stale=()
 errored=()
+timedout=()
 for ws in "${WORKSPACES[@]}"; do
-    err="$(timeout 90 "$SLACKDUMP_BIN" list channels -member-only -workspace "$ws" 2>&1 >/dev/null)"
+    # -chan-types mpim -no-json -q -no-chan-cache: an authenticated call without
+    # enumerating every channel (full listing took 55s+ on f3pugetsound) and
+    # without writing a file or reusing a cached (unauthenticated) result.
+    err="$(timeout "$PROBE_TIMEOUT" "$SLACKDUMP_BIN" list channels -member-only -chan-types mpim \
+        -no-json -q -no-chan-cache -workspace "$ws" 2>&1 >/dev/null)"
     state="$(classify_session "$?" "$err")"
     case "$state" in
         stale)   stale+=("$ws") ;;
+        timeout) timedout+=("$ws") ;;
         error)   errored+=("$ws") ;;
     esac
 done
 
-if [[ "${#stale[@]}" -eq 0 && "${#errored[@]}" -eq 0 ]]; then
+if [[ "${#stale[@]}" -eq 0 && "${#errored[@]}" -eq 0 && "${#timedout[@]}" -eq 0 ]]; then
     echo "pre-flight: all ${#WORKSPACES[@]} workspace session(s) valid."
     exit 0
 fi
@@ -61,6 +70,11 @@ fi
 if [[ "${#errored[@]}" -gt 0 ]]; then
     echo "pre-flight: ${#errored[@]} workspace(s) failed the probe for other reasons (check network/slackdump):"
     for ws in "${errored[@]}"; do echo "    - $ws"; done
+fi
+
+if [[ "${#timedout[@]}" -gt 0 ]]; then
+    echo "pre-flight: ${#timedout[@]} workspace(s) probe timed out after ${PROBE_TIMEOUT}s (inconclusive - session may be fine; Slack slow or rate-limiting):"
+    for ws in "${timedout[@]}"; do echo "    - $ws"; done
 fi
 
 exit 0

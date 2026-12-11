@@ -35,6 +35,10 @@ assert_eq "classify: EZ-Login stderr -> stale" \
     "stale" "$(classify_session 1 "EZ-Login 3000 is not supported on this OS")"
 assert_eq "classify: Authentication Error stderr -> stale" \
     "stale" "$(classify_session 1 "004 (Authentication Error): auth error")"
+assert_eq "classify: exit 124 (timeout) -> timeout, not error" \
+    "timeout" "$(classify_session 124 "")"
+assert_eq "classify: exit 124 with stale text -> timeout (killed, text is partial)" \
+    "timeout" "$(classify_session 124 "got rate limited, sleeping")"
 assert_eq "classify: unrelated non-zero -> error" \
     "error" "$(classify_session 2 "network unreachable")"
 
