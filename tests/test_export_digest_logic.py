@@ -1192,6 +1192,31 @@ def test_build_digest_skips_convert_failed_channel_and_continues(tmp_path):
     assert len(result["messages"]) > 0  # the unaffected channel's messages still made it in
 
 
+def test_build_digest_zero_message_archive_skips_convert_and_is_ok(tmp_path):
+    # sat-7ub: a zero-message archive has an empty S_USER, so `convert` would
+    # fail "empty users data base" - skip convert, report status ok.
+    import sqlite3
+    archive_root = tmp_path / "archive"
+    channel_dir = archive_root / "f3pugetsound" / "quiet"
+    channel_dir.mkdir(parents=True)
+    conn = sqlite3.connect(channel_dir / "slackdump.sqlite")
+    conn.execute("CREATE TABLE MESSAGE (ID INTEGER)")
+    conn.commit()
+    conn.close()
+    channels_file = tmp_path / "channels.json"
+    channels_file.write_text(json.dumps([{"id": "C1", "name": "quiet", "workspace": "f3pugetsound"}]))
+
+    def boom(channel_dir: Path, out_dir: Path) -> None:
+        raise AssertionError("convert must not run for a zero-message archive")
+
+    result = export_logic.build_digest(
+        channels_file, archive_root, "f3*", None, "2026-06-23", boom,
+        catalog_cache_dir=tmp_path / "empty-cache",
+    )
+    assert [c["status"] for c in result["channels"]] == ["ok"]
+    assert result["messages"] == []
+
+
 def test_build_digest_former_leaders_go_to_former_by_region(tmp_path):
     archive_root = tmp_path / "archive"
     channel_dir = archive_root / "f3pugetsound" / "helpdesk"

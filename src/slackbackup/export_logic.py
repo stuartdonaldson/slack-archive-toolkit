@@ -46,6 +46,34 @@ def _is_day_file(path: Path) -> bool:
     return bool(_DAY_FILE_RE.match(path.name))
 
 
+def _archive_has_no_messages(channel_dir: Path) -> bool:
+    """True only when the archive's MESSAGE table is readable and empty.
+    Anything unreadable (no file, no table) is False so callers fall through
+    to the normal convert path and its existing failure handling (sat-7ub)."""
+    db_path = channel_dir / "slackdump.sqlite"
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM MESSAGE").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+    return bool(row) and row[0] == 0
+
+
+def _convert_and_load(
+    convert_fn: Callable[[Path, Path], None], channel_dir: Path, export_dir: Path
+) -> tuple[list[dict], dict[str, str]]:
+    """Run convert and load its messages + user map. A zero-message archive has
+    an empty S_USER (-channel-users), which makes `convert -f export` fail
+    "empty users data base" for no benefit - skip convert and return empty (sat-7ub)."""
+    if _archive_has_no_messages(channel_dir):
+        return [], {}
+    convert_fn(channel_dir, export_dir)
+    return _load_all_messages(export_dir), _load_users_map(export_dir)
+
+
 def _load_all_messages(daydir: Path) -> list[dict]:
     files = sorted(p for p in daydir.rglob("*.json") if _is_day_file(p))
     messages: list[dict] = []
@@ -1633,9 +1661,7 @@ def _gather_digest_data(
             with channel_lock.channel_lock(channel_dir):
                 with tempfile.TemporaryDirectory() as export_dir:
                     export_dir_path = Path(export_dir)
-                    convert_fn(channel_dir, export_dir_path)
-                    all_messages = _load_all_messages(export_dir_path)
-                    users_map = _load_users_map(export_dir_path)
+                    all_messages, users_map = _convert_and_load(convert_fn, channel_dir, export_dir_path)
                 files_full = _load_channel_files(channel_dir)
                 team_id = _load_team_id(channel_dir)
         except channel_lock.ChannelLockedError as exc:
@@ -1905,9 +1931,9 @@ def gather_and_shard_digest_data(
                     with channel_lock.channel_lock(channel_dir):
                         with tempfile.TemporaryDirectory() as export_dir:
                             export_dir_path = Path(export_dir)
-                            convert_fn(channel_dir, export_dir_path)
-                            all_messages = _load_all_messages(export_dir_path)
-                            users_map = _load_users_map(export_dir_path)
+                            all_messages, users_map = _convert_and_load(
+                                convert_fn, channel_dir, export_dir_path
+                            )
                         files_full = _load_channel_files(channel_dir)
                         team_id = _load_team_id(channel_dir)
                 except channel_lock.ChannelLockedError as exc:

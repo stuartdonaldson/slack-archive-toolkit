@@ -283,7 +283,9 @@ un-archived channel in a 100-channel workspace glob must not block the whole dig
 soft-skip treatment for `status: "locked"` (the channel is mid-resume/dedupe — see Concurrency in
 docs/DESIGN.md) and `status: "convert_failed"` (sat-d38: `convert -f export` itself raised —
 observed when `-channel-users`, sat-c69, leaves a channel's local user table empty because its
-only participant is unresolvable, e.g. a legacy/broken DM).
+only participant is unresolvable, e.g. a legacy/broken DM). An archive whose MESSAGE table is
+readable and empty never reaches convert (sat-7ub): it reports `status: "ok"` with no messages,
+since convert always fails on its empty user table.
 
 ### Channel context — catalog, not a live call
 
