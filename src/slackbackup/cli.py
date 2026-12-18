@@ -2,7 +2,7 @@
 """Argparse-based CLI entry point: `slackbackup <group> <command> ...`.
 
 Each subcommand group lives in its own module (workspace, channel, catalog,
-backup, export, files, search). This file only wires argparse subparsers to
+backup, export, files, search, newsletter). This file only wires argparse subparsers to
 those modules' `register(subparsers)` / handler functions - it holds no
 business logic itself.
 """
@@ -14,9 +14,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="slackbackup")
     groups = parser.add_subparsers(dest="group", required=True)
 
-    from . import backup, catalog, channel, channel_digest, export, files, private, search, workspace
+    from . import backup, catalog, channel, channel_digest, export, files, newsletter, private, search, workspace
 
-    for module in (workspace, channel, private, catalog, backup, export, files, search, channel_digest):
+    for module in (workspace, channel, private, catalog, backup, export, files, search, channel_digest, newsletter):
         module.register(groups)
 
     help_parser = groups.add_parser("help", help="list every command with a brief description")

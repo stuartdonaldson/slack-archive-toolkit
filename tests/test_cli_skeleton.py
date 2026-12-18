@@ -27,6 +27,7 @@ from slackbackup.cli import build_parser
         ["files", "index", "/tmp/out", "/tmp/index.json",
          "--archive-root", "/tmp/archive", "--search-root", "/tmp/search"],
         ["search", "messages", "f3test", "convergence"],
+        ["newsletter", "build", "--region", "kirkland", "--dry-run"],
     ],
 )
 def test_every_documented_command_parses_and_dispatches(argv):

@@ -2,12 +2,14 @@
 
 Adapted from AudioScribe `audioscribe/llm_stage.py` (commit 69b545b): `call_with_retry` -> `_with_retry`,
 `client_kwargs`, `_check_reply`, `_call_anthropic_text` / `_call_openai_text`. Dropped: deadline, StageError
-translation, notice reporter (a stderr line names kind and delay only), api_key plumbing (zero-arg clients).
+translation, notice reporter (a stderr line names kind and delay only). The key comes from the registry
+provider's `key_env` (keys.py); model capability flags (effort, fallback) come from the registry (models.py).
 SDK imports are lazy. SDK retries are off; `_with_retry` is the single retry authority (errors.POLICY).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -18,7 +20,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .errors import MAX_RATE_LIMIT_WAIT_S, MAX_RETRY_AFTER_S, POLICY, LlmError, LlmErrorKind, LlmFailure, Retry, classify_exception, classify_response
+from .keys import api_key
 from .log import logged_call
+from .models import Model
 from .spec import LlmSpec
 
 CONNECT_TIMEOUT_S = 10.0
@@ -27,8 +31,6 @@ NON_STREAM_READ_TIMEOUT_S = 900.0
 WRITE_POOL_TIMEOUT_S = 60.0
 _MAX_ATTEMPTS = 1 + max(len(p.backoff_s) for p in POLICY.values() if p.retry is Retry.AUTO)
 
-# Models that accept the server-side refusal fallback beta (Haiku 5.5 does not).
-FALLBACK_MODELS = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5")
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
@@ -38,9 +40,14 @@ class LlmResult:
     truncated: bool
     provider: str
     model: str
-    input_tokens: int | None
+    input_tokens: int | None        # uncached input (anthropic convention; openai normalised to it)
     output_tokens: int | None
     request_id: str | None
+    cache_read_tokens: int | None = None
+    stop_reason: str | None = None
+    attempts: int = 1
+    effort: str | None = None        # effort actually sent (None when the model does not support it)
+    summary: dict | None = None      # report.summarize record, set by call_text
 
 
 class _ResponseProblem(Exception):
@@ -79,7 +86,8 @@ def _with_retry(provider: str, send: Callable[[int, int], Any], *, api_error_cls
              *(lib.TransportError for lib in _http_libs()))
     for attempt in range(1, _MAX_ATTEMPTS + 1):
         try:
-            return send(attempt, _MAX_ATTEMPTS)
+            out = send(attempt, _MAX_ATTEMPTS)
+            return dataclasses.replace(out, attempts=attempt) if isinstance(out, LlmResult) else out
         except LlmError:
             raise
         except catch as exc:
@@ -123,29 +131,53 @@ def _load(module: str, hint: str) -> Any:
 
 
 def _usage(response: Any) -> dict[str, Any]:
+    """Token usage with input normalised to exclude cache reads (openai's prompt_tokens includes them)."""
     u = getattr(response, "usage", None)
+    inp = getattr(u, "input_tokens", None)
+    cached = getattr(u, "cache_read_input_tokens", None)
+    if inp is None and getattr(u, "prompt_tokens", None) is not None:
+        cached = getattr(getattr(u, "prompt_tokens_details", None), "cached_tokens", None)
+        inp = u.prompt_tokens - (cached if isinstance(cached, int) else 0)
     return {
-        "input_tokens": getattr(u, "input_tokens", None) or getattr(u, "prompt_tokens", None),
+        "input_tokens": inp,
         "output_tokens": getattr(u, "output_tokens", None) or getattr(u, "completion_tokens", None),
-        "cache_read_tokens": getattr(u, "cache_read_input_tokens", None),
+        "cache_read_tokens": cached if isinstance(cached, int) else None,
         "request_id": getattr(response, "_request_id", None) or getattr(response, "id", None),
     }
 
 
-def _result(spec: LlmSpec, text: str, truncated: bool, usage: dict[str, Any]) -> LlmResult:
+def _result(spec: LlmSpec, text: str, truncated: bool, usage: dict[str, Any], stop: str | None,
+            effort: str | None = None) -> LlmResult:
     return LlmResult(text, truncated, spec.provider, spec.model, usage.get("input_tokens"),
-                     usage.get("output_tokens"), usage.get("request_id"))
+                     usage.get("output_tokens"), usage.get("request_id"), usage.get("cache_read_tokens"),
+                     stop, effort=effort)
 
 
-def call_anthropic(spec: LlmSpec, *, system: str, user: str, purpose: str, max_output_tokens: int,
-                   effort: str | None, log_path: Path | None, sleep: Callable | None) -> LlmResult:
+def _key_kwargs(model: Model | None, required: bool) -> dict[str, Any]:
+    """`api_key` from the provider's env var; a missing required key is an AUTH error naming the variable."""
+    if model is None:
+        return {}
+    key = api_key(model.provider.key_env)
+    if key:
+        return {"api_key": key}
+    if required:
+        raise LlmError(LlmErrorKind.AUTH, message=f"{model.provider.key_env} is not set (see docs/OPERATIONS.md"
+                                                   " newsletter keys; llmcall loads ~/.config/llmcall/keys.env)")
+    return {}
+
+
+def call_anthropic(spec: LlmSpec, model: Model | None, *, system: str, user: str, purpose: str,
+                   max_output_tokens: int, effort: str | None, log_path: Path | None,
+                   sleep: Callable | None) -> LlmResult:
     anthropic = _load("anthropic", "pip install anthropic")
-    client = anthropic.Anthropic(**client_kwargs(anthropic))
+    # Key optional here: without the env var the SDK resolves its own credentials (e.g. `ant auth login`).
+    client = anthropic.Anthropic(**client_kwargs(anthropic), **_key_kwargs(model, required=False))
     kwargs: dict[str, Any] = {"model": spec.model, "max_tokens": max_output_tokens, "system": system,
                               "messages": [{"role": "user", "content": user}]}
+    effort = effort if model and model.effort else None  # registry flag: e.g. haiku-4-5 rejects effort
     if effort:
         kwargs["output_config"] = {"effort": effort}
-    if spec.model in FALLBACK_MODELS:
+    if model and model.fallback:
         kwargs.update(betas=[FALLBACK_BETA], fallbacks="default")
         open_stream = client.beta.messages.stream
     else:
@@ -161,22 +193,26 @@ def call_anthropic(spec: LlmSpec, *, system: str, user: str, purpose: str, max_o
             text = "".join(getattr(b, "text", "") for b in response.content
                            if getattr(b, "type", None) == "text").strip()
             truncated = _check_reply("anthropic", text, stop)
-        return _result(spec, text, truncated, usage)
+        return _result(spec, text, truncated, usage, stop, effort)
 
     return _with_retry("anthropic", send, api_error_cls=getattr(anthropic, "APIError", ()), sleep=sleep)
 
 
-def call_openai(spec: LlmSpec, *, system: str, user: str, purpose: str, max_output_tokens: int,
-                log_path: Path | None, sleep: Callable | None) -> LlmResult:
+def call_openai(spec: LlmSpec, model: Model | None, *, system: str, user: str, purpose: str,
+                max_output_tokens: int, log_path: Path | None, sleep: Callable | None) -> LlmResult:
+    """OpenAI chat completions; also every OpenAI-compatible provider (google: registry base_url + key)."""
     openai = _load("openai", "pip install openai")
     kw = client_kwargs(openai, read=NON_STREAM_READ_TIMEOUT_S)
-    base = spec.base_url or os.environ.get("OPENAI_BASE_URL")
+    base = spec.base_url or (model.provider.base_url if model else None) or (
+        os.environ.get("OPENAI_BASE_URL") if spec.provider == "openai" else None)
     if base:
         kw["base_url"] = base
-    client = openai.OpenAI(**kw)
+    # A registered model needs its provider key; a custom @base_url endpoint lets the SDK resolve its own.
+    client = openai.OpenAI(**kw, **_key_kwargs(model, required=model is not None))
+    provider = spec.provider
 
     def send(attempt: int, attempts: int) -> LlmResult:
-        with logged_call(log_path, purpose=purpose, provider="openai", model=spec.model, attempt=attempt,
+        with logged_call(log_path, purpose=purpose, provider=provider, model=spec.model, attempt=attempt,
                          request_chars=len(system) + len(user)) as call:
             response = client.chat.completions.create(
                 model=spec.model, max_completion_tokens=max_output_tokens,
@@ -187,9 +223,9 @@ def call_openai(spec: LlmSpec, *, system: str, user: str, purpose: str, max_outp
             usage = _usage(response)
             call.record(stop_reason=stop, **usage)
             truncated = _check_reply("openai", text, stop)
-        return _result(spec, text, truncated, usage)
+        return _result(spec, text, truncated, usage, stop)
 
-    return _with_retry("openai", send, api_error_cls=getattr(openai, "APIError", ()), sleep=sleep)
+    return _with_retry(provider, send, api_error_cls=getattr(openai, "APIError", ()), sleep=sleep)
 
 
 # --- fake provider (no network, no SDK) ---------------------------------------------------------------------
@@ -238,6 +274,7 @@ def call_fake(spec: LlmSpec, *, system: str, user: str, purpose: str, log_path: 
                 text = _echo(user)
             call.record(stop_reason="end_turn", input_tokens=(len(system) + len(user)) // 4,
                         output_tokens=len(text) // 4)
-        return LlmResult(text, False, "fake", model, (len(system) + len(user)) // 4, len(text) // 4, None)
+        return LlmResult(text, False, "fake", model, (len(system) + len(user)) // 4, len(text) // 4, None,
+                         stop_reason="end_turn")
 
     return _with_retry("fake", send, api_error_cls=(_FakeFailure,), sleep=sleep)

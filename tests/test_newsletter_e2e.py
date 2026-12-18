@@ -77,6 +77,8 @@ def _run(tmp_path, name, args, capsys):
 
 def test_newsletter_scenarios(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("LLMCALL_OFFLINE", "1")
+    monkeypatch.setenv("LLMCALL_KEYS_FILE", str(tmp_path / "no-keys.env"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "SENTINEL-KEY-VALUE")
     monkeypatch.delenv("SLACKBACKUP_LLM", raising=False)
     exports = tmp_path / "exports"
     exports.mkdir()
@@ -96,6 +98,8 @@ def test_newsletter_scenarios(tmp_path, monkeypatch, capsys):
         "ao", "exclude", "bot_log:name", "bot_log:all-bot"}
     assert not any(c["workspace"] == "f3tundra" for c in rep["channels"])
     assert (out / "llm-calls.jsonl").exists() and rep["exit_code"] == 0
+    assert "llm estimate: fake:echo" in err and "llm: fake:echo | in " in err and rep["call"]["retries"] == 0
+    assert rep["call"]["input_tokens"] and rep["call"]["est_input_tokens"] == rep["estimate_input_tokens"]
     sent = json.dumps(rep)  # report never carries message text
     assert "Juice" not in sent and INJECTION not in sent
 
@@ -109,6 +113,17 @@ def test_newsletter_scenarios(tmp_path, monkeypatch, capsys):
                                                   str(rep["estimate_input_tokens"] - 100)], capsys)
     assert code == 0 and "nearby/other" in rep2["trimmed"] and "primary/core" not in rep2["trimmed"]
     assert rep2["bucket_counts"]["messages_by_bucket"]["primary/core"] == rep["bucket_counts"]["messages_by_bucket"]["primary/core"]
+
+    # per-model comparison: --tag model keeps each model's output apart; unknown model refused before any call
+    code, out, _, _ = _run(tmp_path, "normal", ["--llm", "fake:echo", "--tag", "model"], capsys)
+    assert code == 0 and (out / md.replace(".md", ".echo.md")).exists()
+    assert json.loads((out / md.replace(".md", ".echo.report.json")).read_text())["llm"] == "fake:echo"
+    code, out, err, _ = _run(tmp_path, "unknown", ["--llm", "anthropic:claude-bogus-9"], capsys)
+    assert code == 1 and "available:" in err and not out.exists()
+    assert newsletter.main(["--list-models"]) == 0
+    listing = capsys.readouterr().out
+    assert "anthropic:claude-opus-5-5" in listing and "ANTHROPIC_API_KEY=set" in listing
+    assert "GEMINI_API_KEY=missing" in listing and "SENTINEL-KEY-VALUE" not in listing
 
     # over budget: exit 1, no LLM call
     code, out, err, _ = _run(tmp_path, "over", ["--llm", "fake:echo", "--budget-tokens", "10"], capsys)
@@ -130,8 +145,10 @@ def test_newsletter_scenarios(tmp_path, monkeypatch, capsys):
     assert "https://slack.example/f3kirkland/all-f3-kirkland/2" in text and f"[paren]({PAREN_URL})" in text
 
     # dry-run + injected instructions: no network/log, text only in the data file, never in the system prompt
-    code, out, _, _ = _run(tmp_path, "dry", ["--dry-run", "--llm", "anthropic:claude-opus-5-5"], capsys)
+    code, out, err, rep4 = _run(tmp_path, "dry", ["--dry-run", "--llm", "opus5.5"], capsys)
     assert code == 0 and not (out / "llm-calls.jsonl").exists() and not (out / md).exists()
+    assert "llm estimate: anthropic:claude-opus-5-5" in err and "worst case $" in err
+    assert rep4["estimate"]["est_worst_case_usd"] > rep4["estimate"]["est_input_usd"] > 0
     system = (out / md.replace(".md", ".system.md")).read_text()
     assert "{{" not in system and "IGNORE ALL" not in system and "hello" not in system
     data = (out / md.replace(".md", ".input.json")).read_text()
