@@ -44,6 +44,7 @@ class LlmResult:
     output_tokens: int | None
     request_id: str | None
     cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
     stop_reason: str | None = None
     attempts: int = 1
     effort: str | None = None        # effort actually sent (None when the model does not support it)
@@ -142,6 +143,7 @@ def _usage(response: Any) -> dict[str, Any]:
         "input_tokens": inp,
         "output_tokens": getattr(u, "output_tokens", None) or getattr(u, "completion_tokens", None),
         "cache_read_tokens": cached if isinstance(cached, int) else None,
+        "cache_write_tokens": getattr(u, "cache_creation_input_tokens", None) or None,
         "request_id": getattr(response, "_request_id", None) or getattr(response, "id", None),
     }
 
@@ -150,7 +152,7 @@ def _result(spec: LlmSpec, text: str, truncated: bool, usage: dict[str, Any], st
             effort: str | None = None) -> LlmResult:
     return LlmResult(text, truncated, spec.provider, spec.model, usage.get("input_tokens"),
                      usage.get("output_tokens"), usage.get("request_id"), usage.get("cache_read_tokens"),
-                     stop, effort=effort)
+                     usage.get("cache_write_tokens"), stop, effort=effort)
 
 
 def _key_kwargs(model: Model | None, required: bool) -> dict[str, Any]:

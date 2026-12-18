@@ -68,7 +68,7 @@ def call_text(spec: LlmSpec, *, system: str, user: str, purpose: str, max_output
     summary = report.summarize(
         model, f"{spec.provider}:{spec.model}", purpose=purpose, est_input_tokens=est_input_tokens,
         input_tokens=result.input_tokens, output_tokens=result.output_tokens,
-        cache_read_tokens=result.cache_read_tokens, wall_s=time.monotonic() - start, attempts=result.attempts,
+        cache_read_tokens=result.cache_read_tokens, cache_write_tokens=result.cache_write_tokens, wall_s=time.monotonic() - start, attempts=result.attempts,
         stop_reason=result.stop_reason, truncated=result.truncated, request_id=result.request_id,
         effort=result.effort)
     if log_path is not None:

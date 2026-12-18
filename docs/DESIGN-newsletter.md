@@ -1,6 +1,6 @@
 # DESIGN — Regional newsletter generator and reusable LLM call module
 
-**Status:** Implemented (scripts/newsletter.py; slackbackup newsletter build pending W5). Reviewed design (sat-beq, review sat-xfd); W4 dry-run trial on real digests in sat-ju3. See §8 Review log.
+**Status:** Implemented (scripts/newsletter.py and `slackbackup newsletter build`; W5 done in sat-sqk, model registry/keys/report §3.6). Reviewed design (sat-beq, review sat-xfd); W4 dry-run trial on real digests in sat-ju3. See §8 Review log.
 **Scope:** `src/llmcall/` (new, provider-neutral LLM call package), `src/slackbackup/newsletter.py` +
 `newsletter_logic.py` (new), `scripts/newsletter.py` (new entry point), `config/newsletter-regions.json`
 (new), the regional prompt template, and their tests. **No existing file under `src/` is edited** in
@@ -86,11 +86,13 @@ through the model; `RND` never reads digest data.
 
 ```
 scripts/newsletter.py --region <key>
-    [--llm SPEC]              # provider:model, e.g. anthropic:claude-opus-5-5, anthropic:claude-sonnet-5-5,
-                              #   openai:<model>[@https://base-url], fake:echo
+    [--llm SPEC]              # provider:model or a registry id/alias (§3.6), e.g. anthropic:claude-opus-5-5,
+                              #   sonnet5.5, gpt6.1-terra, gemini-neon, openai:<model>@https://base-url, fake:echo
+    [--list-models]           # print the registry (prices, flags, key set/missing) and exit; --region not needed
+    [--tag TAG|model]         # output name suffix: newsletter-<region>-<date>.<tag>.md; "model" = model slug
     [--days N]                # window length; default config window_days
     [--to YYYY-MM-DD]         # window end (inclusive); default: date of the newest post in the data
-    [--effort low|medium|high|xhigh|max]   # anthropic only; default config llm.effort
+    [--effort low|medium|high|xhigh|max]   # sent only to registry models flagged effort; default config llm.effort
     [--budget-tokens N]       # input budget; default config budget_tokens
     [--exports-dir DIR] [--config PATH] [--out-dir DIR]
     [--dry-run]               # write package + rendered system prompt + report; no LLM call, no network
@@ -98,12 +100,12 @@ scripts/newsletter.py --region <key>
     [--allow-link-strip]      # de-link unknown URLs and publish instead of rejecting (see §4)
 ```
 
-After W5 the same flags are available as `slackbackup newsletter build ...`.
+The same flags are available as `slackbackup newsletter build ...` (W5).
 
 Operator use (also goes into docs/OPERATIONS.md in W4):
 
 ```bash
-ant auth login            # or export ANTHROPIC_API_KEY=...   (credentials: environment only)
+# keys: environment, filled from ~/.config/llmcall/keys.env when unset (§3.6)
 scripts/newsletter.py --region kirkland --dry-run            # free: inspect package size and prompt
 scripts/newsletter.py --region kirkland                      # one paid call, default model
 scripts/newsletter.py --region kirkland --llm anthropic:claude-sonnet-5-5   # cheaper model
@@ -338,7 +340,7 @@ call code. Tradeoff: two copies can drift; mitigated by keeping `errors.py` a ne
 ```python
 @dataclass(frozen=True)
 class LlmSpec:            # parsed from "provider:model[@base_url]"
-    provider: str         # "anthropic" | "openai" | "fake"
+    provider: str         # "anthropic" | "openai" | "google" | "fake"
     model: str
     base_url: str | None = None   # openai only; "@" followed by http(s)://
 
@@ -353,10 +355,16 @@ class LlmResult:
     provider: str; model: str
     input_tokens: int | None; output_tokens: int | None
     request_id: str | None
+    cache_read_tokens: int | None; stop_reason: str | None; attempts: int
+    effort: str | None    # effort actually sent
+    summary: dict | None  # report.summarize record (§3.6)
 
 def call_text(spec: LlmSpec, *, system: str, user: str, purpose: str,
               max_output_tokens: int = 32000, effort: str | None = None,
-              log_path: Path | None = None) -> LlmResult
+              log_path: Path | None = None, est_input_tokens: int | None = None) -> LlmResult
+def estimate(spec, est_input_tokens, max_output_tokens) -> dict   # pre-call record + "line"
+def model_for(spec) -> Model | None     # registry entry; ValueError listing models if unknown
+def load_registry(path=None) -> Registry; format_models(reg) -> str; load_key_file(path=None) -> list[str]
 # raises LlmError(kind: LlmErrorKind, failure: LlmFailure)
 ```
 
@@ -372,8 +380,9 @@ environment.
 
 | Provider | Call | Notes |
 |----------|------|-------|
-| `anthropic` | Always streamed: `client.beta.messages.stream(model=…, max_tokens=…, system=…, messages=[user], output_config={"effort": e} if e, betas=[…], fallbacks="default").get_final_message()` | `thinking` omitted: adaptive by default on Opus 5.5 / Sonnet 5.5 / Fable 5.2 / Haiku 5.5 (Opus 5.5 rejects `disabled`; its effort default is `medium`, so config sets `high` explicitly). `betas=["server-side-fallback-2026-07-01"]` + `fallbacks="default"` are sent **only** for `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5` (Haiku 5.5 has no server-side fallback); for other models the plain `client.messages.stream` is used with neither. Text = concatenated `type == "text"` blocks (fallback blocks ignored). Credentials: zero-arg `anthropic.Anthropic(**client_kwargs)` (resolves `ANTHROPIC_API_KEY` or an `ant auth login` profile). |
-| `openai` | `client.chat.completions.create(model, max_completion_tokens, messages=[{"role":"system"}, {"role":"user"}])` | `@base_url` (or `$OPENAI_BASE_URL`) selects an OpenAI-compatible endpoint; key from `$OPENAI_API_KEY`. `effort` ignored. Model ids are the operator's choice (not verified here). |
+| `anthropic` | Always streamed: `client.beta.messages.stream(model=…, max_tokens=…, system=…, messages=[user], output_config={"effort": e} if e, betas=[…], fallbacks="default").get_final_message()` | `thinking` omitted: adaptive by default on Opus 5.5 / Sonnet 5.5 / Fable 5.2 / Haiku 5.5 (Opus 5.5 rejects `disabled`; its effort default is `medium`, so config sets `high` explicitly). `output_config.effort` is sent only for registry models flagged `effort` (haiku-4-5 rejects it; sat-f9r). `betas=["server-side-fallback-2026-07-01"]` + `fallbacks="default"` are sent **only** for registry models flagged `fallback` (opus-5-5, opus-5, sonnet-5-5); for other models the plain `client.messages.stream` is used with neither. Text = concatenated `type == "text"` blocks (fallback blocks ignored). Credentials: `api_key` from `$ANTHROPIC_API_KEY` when set, else the SDK's own resolution (e.g. an `ant auth login` profile). |
+| `openai` | `client.chat.completions.create(model, max_completion_tokens, messages=[{"role":"system"}, {"role":"user"}])` | Registered models need `$OPENAI_API_KEY` (missing = `LlmError(auth)` naming the variable). `@base_url` (or `$OPENAI_BASE_URL`) selects an unregistered OpenAI-compatible endpoint (cost n/a). `effort` ignored. Usage normalised: `input_tokens` = `prompt_tokens` − cached. |
+| `google` | Same openai client, `base_url` from the registry (Gemini OpenAI-compatible endpoint, as AudioScribe ADR-0045) | Key `$GEMINI_API_KEY` (required). Output price includes thinking. |
 | `fake` | No network, no SDK import | `fake:echo` returns a deterministic newsletter from the user block: `# F3 {label} Newsletter`, `## F3 {label}`, one bullet per priority channel linking its first `message_url`, then `## Around the area` with one `### F3 {label}` per nearby region present. `fake:file=<path>` returns the file's text. `fake:fail=<kind>x<N>` raises that kind N times, then echoes. Writes log lines like a real call. |
 
 SDK imports are lazy inside the provider; a missing SDK is `LlmError(invalid_request)` with an
@@ -396,8 +405,44 @@ One JSON line per attempt to `log_path` (newsletter: `{out_dir}/llm-calls.jsonl`
 `ts, purpose, provider, model, attempt, outcome, elapsed_s, request_chars, input_tokens,
 output_tokens, cache_read_tokens, stop_reason, error_kind, http_status, request_id`. Never logged:
 prompt text, reply text, provider error message text, API keys, base URLs (only the host).
+After a successful call `call_text` appends one more line, `{"record": "summary", ...}` (§3.6).
 `--dry-run` writes the full package to disk for inspection; that is an explicit operator artifact
 (mode 0600, beside the digests it derives from), not a log.
+
+### 3.6 Model registry, keys, call report (sat-sqk)
+
+**Registry.** `config/llm-models.json` (schema `llm-models-v1`; override `$LLMCALL_MODELS`), loaded by
+`src/llmcall/models.py`. `providers`: `client` (SDK family), `key_env`, optional `base_url`, `key_url`,
+`price_source`. `models[]`: `id`, `provider`, `aliases`, `context`, `max_output`, `price` (USD/1M:
+`input`, `output`, optional `cache_read`, `cache_write`; `null` = unpriced, cost n/a), `as_of`,
+`effort`, `fallback`, `note`. Contents copied from AudioScribe (`audioscribe/models.py`,
+`audioscribe-web.yaml` `prices:`), all 21 LLM models it uses (Claude, OpenAI, Gemini). Decision: one
+JSON table, not code, so prices and models change without a code edit; callers never keep their own
+price table. Bare ids/aliases resolve through it (`opus5.5` → `anthropic:claude-opus-5-5`); a
+provider:model the registry lacks is refused with the list of available models, except fake and
+custom `@base_url` endpoints.
+
+**Keys.** One env var per provider (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), read at
+call time only. `llmcall.keys.load_key_file()` (run by `call_text` for real providers and by
+`--list-models`) fills unset variables from `~/.config/llmcall/keys.env` (override
+`$LLMCALL_KEYS_FILE`): `NAME=value` lines, mode 600, outside every repo; a set environment variable
+wins; a group/other-readable file draws a warning. Same dotenv convention as AudioScribe's gitignored
+`.env` (whose `AUDIOSCRIBE_*_API_KEY` values were copied under the standard names). Values are never
+printed, logged or put in reports; `--list-models` shows `set`/`missing` only.
+
+**Report.** `llmcall.report`: `estimate()` before the call (est input tokens, max output, input USD,
+worst case USD = all `max_output_tokens` used, price `as_of`) and `summarize()` after it (actual
+`input_tokens`/`output_tokens`/`cache_read_tokens` from the API usage, `est_input_tokens` with
+`input_delta_tokens`/`input_delta_pct`, `cost_usd` from the registry, `wall_s`, `attempts`/`retries`,
+`stop_reason`, `truncated`, `request_id`, `effort` sent). Each has a one-line form:
+
+```
+llm estimate: anthropic:claude-opus-5-5 | in ~148,710 tok, out <= 32,000 tok | input $0.59, worst case $1.23 (prices as of 2026-09-30)
+llm: anthropic:claude-opus-5-5 | in 151,234 (est ~148,710, +1.7%), out 9,876 | cost $0.80 | 120.3s | retries 0 | stop end_turn
+```
+
+The newsletter prints both on stderr (dry-run prints the estimate) and stores them in
+`.report.json` as `estimate` and `call`; the summary record is also appended to `llm-calls.jsonl`.
 
 ---
 
@@ -453,7 +498,7 @@ and one message containing injection-shaped text plus a URL that appears only in
 |---|-------------|------|------------------------|
 | T1 | `test_newsletter_scenarios` (`tests/test_newsletter_e2e.py`) | E2E, local: calls `slackbackup.newsletter.main([...])` with `--llm fake:…` against `tmp_path` | **happy** (exit 0; first `##` is the priority region; package holds core+other channels of priority+nearby only; no `ao-*`/`otb-*`/bot-log/bot-only/`test-*`/far-region channel; bare `otb` kept as other; mentions resolved; report lists each channel's rule); **budget** (small `--budget-tokens`: `nearby/other` dropped first, `primary/core` intact, report counts match); **over-budget** (budget below primary/core → exit 1, no LLM log line); **bad-link** (`fake:file` reply with an invented URL, the text-only URL and an image → exit 2, `.rejected.md` written, normal name absent); **link-strip** (same reply + `--allow-link-strip` → exit 0, offending URLs absent, allowed links intact); **exists** (second run without `--force` → exit 1, no new log line); **dry-run** (no log line; `.input.json`/`.system.md` written; no `{{` in system prompt; injection text appears in `.input.json` and not in `.system.md`). One shared invariant checker runs on every row: the system prompt never contains any fixture message text. |
 | T2 | `test_llmcall_contract` (`tests/test_llmcall.py`) | Local, `fake` provider, injected `sleep` | Rows: spec precedence (CLI > env > config > builtin) and malformed/unknown specs; bare `claude-*` → anthropic; `fake:fail=overloadedx2` succeeds on attempt 3 with 2 recorded sleeps; `fake:fail=auth` fails at once with kind `auth`; `$LLMCALL_OFFLINE` blocks a non-fake spec; log JSONL holds no sentinel string from the prompt or reply. |
-| T3 | `test_llmcall_provider_requests` (`tests/test_llmcall.py`) | Local, stub `anthropic`/`openai` modules via `monkeypatch.setitem(sys.modules, …)` | Rows: anthropic opus-5-5 (stream, `system` separate, `output_config.effort`, fallback beta + `fallbacks="default"`, `max_retries=0`); anthropic haiku-5-5 (no `betas`/`fallbacks`); stop_reason `max_tokens` → `truncated=True`; openai (system+user messages, `max_completion_tokens`, `base_url`). Guards the only code that touches an SDK. |
+| T3 | `test_llmcall_provider_requests` (`tests/test_llmcall.py`) | Local, stub `anthropic`/`openai` modules via `monkeypatch.setitem(sys.modules, …)` | Rows: anthropic opus-5-5 (stream, `system` separate, `output_config.effort`, fallback beta + `fallbacks="default"`, `max_retries=0`); anthropic haiku-4-5 via alias (no `betas`/`fallbacks`/effort, key from env); unknown model refused; google (registry base_url, key required); stop_reason `max_tokens` → `truncated=True`; openai (system+user messages, `max_completion_tokens`, `base_url`). Guards the only code that touches an SDK. |
 | T4 | `test_live_llm_smoke` (`tests/test_llmcall.py`) | Live, skipped unless `SLACKBACKUP_LIVE_LLM=1` (which also lifts the offline guard for this test only); spec from `SLACKBACKUP_LLM` | One tiny real call (`max_output_tokens=2000`, effort `low`): non-empty text, `input_tokens` recorded. Proves only real SDK/credential wiring. ≈ 10 s, < $0.05. |
 
 Totals: +3 local test functions, +1 live (opt-in), 0 retired. Absorbs: none found (no existing

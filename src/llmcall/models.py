@@ -51,7 +51,7 @@ class Model:
         return f"{self.provider.name}:{self.id}"
 
     def cost(self, input_tokens: Optional[int], output_tokens: Optional[int],
-             cache_read_tokens: Optional[int] = None) -> Optional[float]:
+             cache_read_tokens: Optional[int] = None, cache_write_tokens: Optional[int] = None) -> Optional[float]:
         """USD for one call, or None when unpriced / tokens unknown. `input_tokens` excludes cache reads
         (anthropic convention; openai usage is normalised to it by the provider layer)."""
         if not self.price or input_tokens is None or output_tokens is None:
@@ -59,6 +59,7 @@ class Model:
         p = self.price
         usd = input_tokens * p["input"] + output_tokens * p["output"]
         usd += (cache_read_tokens or 0) * p.get("cache_read", p["input"])
+        usd += (cache_write_tokens or 0) * p.get("cache_write", p["input"])
         return usd / 1e6
 
 
@@ -80,7 +81,7 @@ class Registry:
         if m is None:
             where = f"{provider}:{name}" if provider else name
             raise ValueError(f"unknown model {where!r}; available: {', '.join(x.spec for x in self.models)}"
-                             f" (registry {self.path}; list with --list-models)")
+                             f" (registry {self.path}; list with --list-models; add a new model there)")
         return m
 
 
@@ -98,11 +99,12 @@ def _model(raw: dict, providers: dict[str, Provider], where: str) -> Model:
 
 def load_registry(path: Optional[str] = None) -> Registry:
     """Load and validate the registry. Path: argument, else `$LLMCALL_MODELS`, else config/llm-models.json."""
-    return _load(Path(path or os.environ.get(ENV_PATH) or DEFAULT_PATH).expanduser())
+    p = Path(path or os.environ.get(ENV_PATH) or DEFAULT_PATH).expanduser()
+    return _load(p, p.stat().st_mtime_ns)  # mtime in the key: an edited registry is re-read
 
 
 @lru_cache(maxsize=4)
-def _load(p: Path) -> Registry:
+def _load(p: Path, _mtime_ns: int) -> Registry:
     doc: dict[str, Any] = json.loads(p.read_text(encoding="utf-8"))
     if doc.get("schema") != "llm-models-v1":
         raise ValueError(f"{p}: expected schema llm-models-v1")

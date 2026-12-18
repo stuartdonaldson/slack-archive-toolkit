@@ -38,7 +38,11 @@ def load_key_file(path: Optional[Path] = None) -> list[str]:
         if not line or line.startswith("#") or "=" not in line:
             continue
         name, value = line.removeprefix("export ").split("=", 1)
-        name, value = name.strip(), value.strip().strip("'\"")
+        name, value = name.strip(), value.strip()
+        if value[:1] in ("'", '"') and value[0] in value[1:]:
+            value = value[1:value.index(value[0], 1)]       # quoted: up to the closing quote
+        else:
+            value = value.split(" #", 1)[0].strip()          # unquoted: drop an inline comment
         if name and value and not os.environ.get(name):
             os.environ[name] = value
             loaded.append(name)

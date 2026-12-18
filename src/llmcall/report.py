@@ -32,15 +32,17 @@ def estimate(model: Optional[Model], spec: str, est_input_tokens: int, max_outpu
 
 def summarize(model: Optional[Model], spec: str, *, purpose: str, est_input_tokens: Optional[int],
               input_tokens: Optional[int], output_tokens: Optional[int], cache_read_tokens: Optional[int],
-              wall_s: float, attempts: int, stop_reason: Optional[str], truncated: bool,
+              cache_write_tokens: Optional[int] = None, wall_s: float, attempts: int, stop_reason: Optional[str], truncated: bool,
               request_id: Optional[str], effort: Optional[str]) -> dict[str, Any]:
     """Post-call record: actual usage (from the API), estimate alongside with the delta, cost, timing."""
-    total_in = (input_tokens or 0) + (cache_read_tokens or 0) if input_tokens is not None else None
+    total_in = (input_tokens + (cache_read_tokens or 0) + (cache_write_tokens or 0)
+                if input_tokens is not None else None)
     delta = total_in - est_input_tokens if total_in is not None and est_input_tokens else None
     pct = round(100 * delta / est_input_tokens, 1) if delta is not None else None
-    cost = model.cost(input_tokens, output_tokens, cache_read_tokens) if model else None
+    cost = model.cost(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) if model else None
     rec = {"record": "summary", "purpose": purpose, "llm": spec, "input_tokens": input_tokens,
            "output_tokens": output_tokens, "cache_read_tokens": cache_read_tokens,
+           "cache_write_tokens": cache_write_tokens,
            "est_input_tokens": est_input_tokens, "input_delta_tokens": delta, "input_delta_pct": pct,
            "cost_usd": _round(cost), "price_as_of": model.as_of if model else None, "wall_s": round(wall_s, 2),
            "attempts": attempts, "retries": max(attempts - 1, 0), "stop_reason": stop_reason,

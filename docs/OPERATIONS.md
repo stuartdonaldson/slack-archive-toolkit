@@ -384,32 +384,62 @@ write the old names). So do these in order:
 
 Generates one Markdown newsletter for a chosen region from the monthly digests in
 `~/slack-exports` (read-only). Manual command only, not part of the nightly job. Design:
-docs/DESIGN-newsletter.md. Until `slackbackup newsletter build` is registered (W5), run the script.
+docs/DESIGN-newsletter.md (§3.6: model registry, keys, call report). `scripts/newsletter.py ...` and
+`./slackbackup newsletter build ...` take the same flags.
 
 ### Run
 
 ```bash
 scripts/newsletter.py --region kirkland --dry-run     # free, offline: package size, prompt, report
 scripts/newsletter.py --region kirkland               # one paid call, default model
-scripts/newsletter.py --region kirkland --llm anthropic:claude-sonnet-5-5   # cheaper model
-scripts/newsletter.py --region kirkland --llm fake:echo                     # no-cost wiring test
+scripts/newsletter.py --region kirkland --llm sonnet5.5    # cheaper model (registry alias)
+scripts/newsletter.py --region kirkland --llm fake:echo    # no-cost wiring test
+scripts/newsletter.py --list-models                        # registry: prices, flags, key set/missing
 ```
 
 Regions: pugetsound, kirkland, redmond, cascades, seattle, northsea, tundra (keys of
 `config/newsletter-regions.json`). Always dry-run first: it prints the estimated input tokens and
-writes the package for inspection. A non-dry run prints a cost line to stderr before the call, e.g.
-`calling anthropic:claude-opus-5-5; ~148566 input tokens; cost $1.23 worst case` (estimated input
-tokens plus the full `max_output_tokens`, at the prices table in `src/slackbackup/newsletter.py`;
-models without a price, other providers and `fake:` print `cost unknown`).
+writes the package for inspection. Every run (dry or not) prints the estimate line to stderr before
+any call, and a real run prints the summary line after it:
+
+```
+llm estimate: anthropic:claude-opus-5-5 | in ~148,710 tok, out <= 32,000 tok | input $0.59, worst case $1.23 (prices as of 2026-09-30)
+llm: anthropic:claude-opus-5-5 | in 151,234 (est ~148,710, +1.7%), out 9,876 | cost $0.80 | 120.3s | retries 0 | stop end_turn
+```
+
+Worst case = estimated input plus all `max_output_tokens` (32000). Actual tokens come from the
+provider's usage; cost is computed from `config/llm-models.json`. Unpriced models and `fake:` show
+`n/a`. Both records are in `.report.json` (`estimate`, `call`); the summary is also appended to
+`llm-calls.jsonl` as `{"record": "summary", ...}`.
+
+### Comparing models (quality vs cost)
+
+Each run with `--tag model` writes `newsletter-{region}-{to}.{model}.md` (+ `.report.json`), so
+runs do not overwrite each other. One paid call per model; check `--list-models` for key status
+first (rows with `key ...=missing` will fail with an auth error naming the variable).
+
+```bash
+for m in $(scripts/newsletter.py --list-models | awk 'NR>1 && $NF ~ /=set$/ {print $1}'); do
+  scripts/newsletter.py --region kirkland --llm "$m" --tag model --force || echo "FAILED $m"
+done
+jq -r '[.llm, .call.input_tokens, .call.output_tokens, .call.cost_usd, .call.wall_s, .exit_code] | @tsv' \
+  ~/slack-exports/newsletters/newsletter-kirkland-*.*.report.json
+```
+
+Running all 21 models costs roughly the sum of each model's worst case (dry-run each with
+`--llm M --dry-run` to see it); `gpt-6-astra` and `claude-opus-5` are the most expensive.
+`gpt-5.5-pro` has no price (cost n/a). Keep the whole loop to models you mean to compare.
 
 ### Flags
 
 | Flag | Meaning |
 |------|---------|
 | `--region KEY` | Required. Priority region. |
-| `--llm provider:model` | `anthropic:<model>`, `openai:<model>`, `fake:echo`, `fake:file=<path>`. Bare `claude-*` / `gpt-*` are inferred. Default: `$SLACKBACKUP_LLM`, else config `llm.default`. |
+| `--llm SPEC` | `provider:model` or a registry id/alias (`--list-models`): anthropic, openai, google (Gemini), `fake:echo`, `fake:file=<path>`, `openai:<model>@https://host/v1` for an unregistered compatible endpoint. A model the registry lacks is refused with the available list. Default: `$SLACKBACKUP_LLM`, else config `llm.default`. |
+| `--list-models` | Print the registry and exit (no `--region` needed). |
+| `--tag TAG` | Insert `.TAG` into every output name; `--tag model` uses the model slug. |
 | `--days N` / `--to YYYY-MM-DD` | Window length (default 30) and end (default: date of the newest post). |
-| `--effort low..max` | Anthropic only (default config `llm.effort`, `high`). |
+| `--effort low..max` | Sent only to models flagged `effort` in the registry (Claude Opus/Sonnet 5.x); dropped for others (default config `llm.effort`, `high`). |
 | `--budget-tokens N` | Input budget (default 150000); lowest-priority messages are trimmed to fit, primary/core never. |
 | `--exports-dir`, `--config`, `--out-dir` | Override digest dir, config file, output dir. |
 | `--dry-run` | No LLM call. |
@@ -436,14 +466,28 @@ nightly `llm-context/` rebuild). Files, with `{to}` the window end date:
 | `newsletter-{region}-{to}.input.json` | Dry run only: the exact package that would be sent. |
 | `newsletter-{region}-{to}.system.md` | Dry run only: the rendered system prompt. |
 | `newsletter-{region}-{to}.rejected.md` / `.partial.md` | Failure artefacts (exit 2 / truncated). |
-| `llm-calls.jsonl` | One line per call attempt (provider, model, sizes, timing); never prompt or reply text. |
+| `llm-calls.jsonl` | One line per call attempt (provider, model, sizes, timing) plus one `record: summary` line per successful call (tokens, cost, retries); never prompt or reply text. |
 
 The package contains Slack message text. A real (non-fake) run sends it to the chosen provider.
 
 ### Credentials and environment
 
-Credentials come from the environment only: `ANTHROPIC_API_KEY` (or `ant auth login`) for
-Anthropic, `OPENAI_API_KEY` for OpenAI. Nothing is read from config files. `SLACKBACKUP_LLM`
+Keys are read from the environment at call time: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`GEMINI_API_KEY` (the `key_env` of each provider in `config/llm-models.json`). Unset variables are
+filled from `~/.config/llmcall/keys.env` (override `$LLMCALL_KEYS_FILE`): `NAME=value` lines, mode
+600, outside the repo; an exported variable wins. Set up once (values copied from AudioScribe's
+`.env`, never printed):
+
+```bash
+mkdir -p ~/.config/llmcall && chmod 700 ~/.config/llmcall
+umask 077; src=~/proj/AudioScribe/.env
+for p in ANTHROPIC OPENAI GEMINI; do grep "^AUDIOSCRIBE_${p}_API_KEY=" "$src" | sed "s/^AUDIOSCRIBE_//"; done \
+  > ~/.config/llmcall/keys.env && chmod 600 ~/.config/llmcall/keys.env
+scripts/newsletter.py --list-models    # key column shows set/missing only
+```
+
+Without `ANTHROPIC_API_KEY`, Anthropic falls back to the SDK's own credentials (`ant auth login`);
+OpenAI and Gemini models require their key. Nothing is read from repo config files. `SLACKBACKUP_LLM`
 sets the default `provider:model`. `LLMCALL_OFFLINE=1` makes every provider except `fake`
 fail before any SDK import (the test suite sets it; set it yourself to rehearse safely).
 Run with the uv1 venv python (`scripts/newsletter.py` uses it); `uv run` has no environment here.
