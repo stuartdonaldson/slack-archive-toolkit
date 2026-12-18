@@ -64,6 +64,7 @@ monolithic file — check all of these, not just `docs/DESIGN.md`:
 | docs/DESIGN-export.md | Monthly JSON export of an archived channel |
 | docs/DESIGN-files.md | Channel catalog + canvas/file harvesting — **designed, not yet implemented** |
 | docs/DESIGN-dms.md | Private register (`private.json`: DMs, group DMs, opted-in private channels), backup, and the cross-workspace `f3-private-digest` |
+| docs/DESIGN-newsletter.md | Region-specific newsletter generator (`newsletter build`) and the provider-neutral `src/llmcall/` LLM call package — **designed, not yet implemented** |
 | docs/references/slackdump-cli-notes.md | slackdump CLI behavior/cost/gotchas — check before re-deriving anything about how slackdump itself behaves |
 
 A digest/profile/sidecar schema change (docs/DESIGN-export.md is the schema authority) requires
