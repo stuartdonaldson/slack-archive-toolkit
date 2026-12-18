@@ -59,3 +59,4 @@ jobs/*.json
 # because it is run from this repo's root.
 .bd-run-beads/
 desktop.ini
+*:Zone.Identifier

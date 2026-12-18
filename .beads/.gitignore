@@ -73,7 +73,6 @@ bd.db
 # since no pattern above ignores them.
 issues.jsonl
 
-# --- added by bd-config-audit ---
 proxieddb/
 last_pull
 .auto-import-issues.jsonl
