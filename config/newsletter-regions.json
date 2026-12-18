@@ -1,0 +1,33 @@
+{
+  "schema": "newsletter-config-v1",
+  "exports_dir": "~/slack-exports",
+  "digest_prefix": "f3-pugetsound",
+  "prompt": "docs/llm-context/prompts/newsletter-regional.md",
+  "window_days": 30,
+  "budget_tokens": 150000,
+  "max_output_tokens": 32000,
+  "llm": { "default": "anthropic:claude-opus-5-5", "effort": "high" },
+  "channels": {
+    "core": "all*,event*,calendar,1st-f*,2nd-f*,3rd-f*",
+    "ao": "ao-*,otb-*",
+    "bot_log": "*bot_log*,*bot-log*",
+    "exclude": "test-*,*-test"
+  },
+  "limits": { "message_chars": 2000, "replies_per_thread": 20 },
+  "regions": {
+    "pugetsound": { "workspace": "f3pugetsound", "label": "Puget Sound",
+                    "nearby": ["kirkland", "redmond", "tundra", "cascades", "seattle", "northsea"] },
+    "kirkland":   { "workspace": "f3kirkland", "label": "Kirkland",
+                    "nearby": ["pugetsound", "redmond", "cascades", "seattle"] },
+    "redmond":    { "workspace": "f3redmond", "label": "Redmond",
+                    "nearby": ["kirkland", "pugetsound", "cascades", "tundra"] },
+    "cascades":   { "workspace": "f3cascades", "label": "Cascades",
+                    "nearby": ["kirkland", "redmond", "seattle", "pugetsound"] },
+    "seattle":    { "workspace": "f3seattle", "label": "Seattle",
+                    "nearby": ["northsea", "cascades", "kirkland", "pugetsound"] },
+    "northsea":   { "workspace": "f3northsea", "label": "North Sea",
+                    "nearby": ["seattle", "tundra", "pugetsound"] },
+    "tundra":     { "workspace": "f3tundra", "label": "Tundra",
+                    "nearby": ["northsea", "pugetsound", "redmond"] }
+  }
+}
