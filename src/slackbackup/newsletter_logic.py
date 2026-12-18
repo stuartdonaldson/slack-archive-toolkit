@@ -45,6 +45,7 @@ NOISE_SUBTYPES = frozenset(
 # Trim order when over budget: (priority, tier) buckets; primary/core is never trimmed.
 TRIM_ORDER = (("nearby", "other"), ("primary", "other"), ("nearby", "core"))
 KEPT_HEAD_REPLIES = 5
+TRIMMED_RESERVE_CHARS = 200
 
 
 class NewsletterError(Exception):
@@ -469,8 +470,10 @@ def bucket_counts(package: dict) -> dict:
 # --------------------------------------------------------------------------- budget
 
 def package_json(package: dict) -> str:
-    """Byte-stable serialisation (sorted keys, compact, non-ASCII kept)."""
-    return json.dumps(package, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    """Byte-stable serialisation (sorted keys, compact, non-ASCII kept). `<` and `>` are written as
+    JSON escapes so Slack text can never close the `<slack_data>` delimiter early (ADR-0009)."""
+    text = json.dumps(package, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return text.replace("<", "\\u003c").replace(">", "\\u003e")
 
 
 def estimate_tokens(*texts: str) -> int:
@@ -486,7 +489,8 @@ def fit_budget(package: dict, system_prompt: str, budget_tokens: int) -> tuple[d
     pkg = json.loads(package_json(package))              # deep copy
     sys_chars = len(system_prompt)
     trimmed: dict[str, int] = {}
-    max_chars = int(budget_tokens * CHARS_PER_TOKEN)
+    # Reserve room for the `trimmed` counts added after the size loop.
+    max_chars = int(budget_tokens * CHARS_PER_TOKEN) - TRIMMED_RESERVE_CHARS
 
     def excess() -> int:
         return len(package_json(pkg)) + sys_chars - max_chars
@@ -558,10 +562,20 @@ def render_user_turn(package: dict) -> str:
 
 _URL_RE = re.compile(r"https?://[^\s<>\"'\]]+", re.I)
 _URL_TRAIL = ".,;:)]>\"'*"
-_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
-_TAG_RE = re.compile(r"</?\s*(img|a|script)\b[^>]*>?", re.I)
-_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(\s*(https?://[^)\s]*)[^)]*\)", re.I)
+# Any image form: inline ![a](u), reference ![a][r], shortcut ![a].
+_IMAGE_RE = re.compile(r"!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])?")
+# Any complete raw HTML tag (the template forbids raw HTML), plus an unclosed embedding tag.
+# A name followed by ':' or '@' is an autolink (<https://..>), not a tag.
+_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?:[\s/][^<>]*)?>"
+                     r"|<\s*/?\s*(?:img|a|script|iframe|object|embed|svg|video|audio|source|link|meta|style"
+                     r"|form|base)\b[^<>]*", re.I)
+# Markdown link destination (one level of balanced parens, or <...>) and reference definitions.
+_DEST = r"(<[^>\n]*>|[^\s()<>]*(?:\([^\s()]*\)[^\s()<>]*)*)"
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(\s*" + _DEST + r"[^)\n]*\)")
+_REF_DEF_RE = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*" + _DEST + r".*$", re.M)
 _AUTOLINK_RE = re.compile(r"<(https?://[^>\s]*)>", re.I)
+# GFM extended autolink: a bare www. host is rendered as a link.
+_WWW_RE = re.compile(r"(?<![\w.@/:-])www\.[^\s<>]+", re.I)
 
 
 def allowed_urls(package: dict) -> set[str]:
@@ -588,32 +602,63 @@ def _clean_url(u: str) -> str:
     return u.rstrip(_URL_TRAIL)
 
 
+def _url_ok(raw: str, allowed: set[str]) -> bool:
+    """True when `raw`, or `raw` with some trailing punctuation removed, is an allowed URL (so an
+    allowed URL that itself ends in ')' is not rejected when wrapped in a Markdown link)."""
+    u = raw
+    while u not in allowed:
+        if not u or u[-1] not in _URL_TRAIL:
+            return False
+        u = u[:-1]
+    return True
+
+
+def _dest_finding(dest: str, allowed: set[str]) -> bool:
+    """A Markdown link/reference destination that is neither an in-page anchor nor an allowed URL.
+    http(s) destinations are left to the bare-URL scan (one finding per URL); this catches the
+    rest: protocol-relative, other schemes, entity- or backslash-obfuscated https."""
+    d = dest[1:-1] if dest.startswith("<") and dest.endswith(">") else dest
+    if not d or d.startswith("#") or re.match(r"https?://", d, re.I):
+        return False
+    return not _url_ok(d, allowed)
+
+
 def validate_output(text: str, allowed: set[str]) -> list[dict]:
-    """Deterministic link check. Returns findings [{'kind': 'image'|'tag'|'url', 'value': str}];
+    """Deterministic link check. Returns findings [{'kind': 'image'|'tag'|'url'|'link', 'value'}];
     empty means clean. Every http(s):// substring (links, autolinks, bare, HTML attributes) must
-    be in `allowed`; any Markdown image or raw <img>/<a>/<script> is a finding regardless."""
+    be in `allowed`; any non-http Markdown link or reference destination other than '#anchor', and
+    any bare GFM www. autolink, is a finding; any Markdown image or raw HTML tag is a finding
+    regardless."""
     findings = [{"kind": "image", "value": m.group(0)} for m in _IMAGE_RE.finditer(text)]
     findings += [{"kind": "tag", "value": m.group(0)} for m in _TAG_RE.finditer(text)]
-    for m in _URL_RE.finditer(text):
-        u = _clean_url(m.group(0))
-        if u not in allowed:
-            findings.append({"kind": "url", "value": u})
+    for rx, grp in ((_MD_LINK_RE, 2), (_REF_DEF_RE, 1)):
+        findings += [{"kind": "link", "value": m.group(grp)} for m in rx.finditer(text)
+                     if _dest_finding(m.group(grp), allowed)]
+    findings += [{"kind": "url", "value": m.group(0)} for m in _WWW_RE.finditer(text)]
+    findings += [{"kind": "url", "value": _clean_url(m.group(0))} for m in _URL_RE.finditer(text)
+                 if not _url_ok(m.group(0), allowed)]
     return findings
 
 
 def strip_links(text: str, allowed: set[str]) -> tuple[str, list[dict]]:
-    """--allow-link-strip: removes images and raw tags, turns Markdown links to unknown URLs
-    into their text, deletes other unknown URLs. Returns (text, residual findings); residual
-    should be empty."""
+    """--allow-link-strip: removes images, raw tags, unknown reference definitions and www.
+    autolinks; turns Markdown links to unknown destinations into their text; deletes other
+    unknown URLs. Returns (text, residual findings); residual should be empty."""
+
+    def dest_ok(d: str) -> bool:
+        d = d[1:-1] if d.startswith("<") and d.endswith(">") else d
+        return d.startswith("#") or _url_ok(d, allowed)
+
     text = _IMAGE_RE.sub("", text)
     text = _TAG_RE.sub("", text)
-    text = _MD_LINK_RE.sub(lambda m: m.group(0) if _clean_url(m.group(2)) in allowed else m.group(1), text)
-    text = _AUTOLINK_RE.sub(lambda m: m.group(0) if _clean_url(m.group(1)) in allowed else "", text)
+    text = _MD_LINK_RE.sub(lambda m: m.group(0) if dest_ok(m.group(2)) else m.group(1), text)
+    text = _REF_DEF_RE.sub(lambda m: m.group(0) if dest_ok(m.group(1)) else "", text)
+    text = _AUTOLINK_RE.sub(lambda m: m.group(0) if _url_ok(m.group(1), allowed) else "", text)
+    text = _WWW_RE.sub("", text)
 
     def bare(m: re.Match) -> str:
         raw = m.group(0)
-        u = _clean_url(raw)
-        return raw if u in allowed else raw[len(u):]
+        return raw if _url_ok(raw, allowed) else raw[len(_clean_url(raw)):]
     text = _URL_RE.sub(bare, text)
     return text, validate_output(text, allowed)
 

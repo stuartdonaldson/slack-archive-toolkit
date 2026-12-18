@@ -61,11 +61,22 @@ def _write_report(path: Path, report: dict, exit_code: int) -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
+    """Any write failure (unwritable --out-dir, disk full) is exit 1 with a message, not a traceback."""
+    try:
+        return _build(args)
+    except OSError as e:
+        print(f"newsletter: cannot write output: {e}", file=sys.stderr)
+        return 1
+
+
+def _build(args: argparse.Namespace) -> int:
     err = lambda m: print(m, file=sys.stderr)  # noqa: E731
     try:
         cfg = nl.load_config(Path(args.config))
         to = date.fromisoformat(args.to) if args.to else None
-        days = args.days or cfg["window_days"]
+        days = cfg["window_days"] if args.days is None else args.days
+        if days < 1:
+            raise ValueError(f"--days must be at least 1, got {days}")
         exports = expand_job_path(args.exports_dir or cfg["exports_dir"])
         out_dir = expand_job_path(args.out_dir) if args.out_dir else exports / "newsletters"
         template = nl.resolve_prompt_path(cfg, REPO_ROOT).read_text(encoding="utf-8")

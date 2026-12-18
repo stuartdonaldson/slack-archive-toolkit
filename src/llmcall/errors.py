@@ -13,8 +13,16 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Any, Mapping
+
+try:
+    from enum import StrEnum
+except ImportError:  # Python 3.10 (pyproject requires-python >=3.10); not in the AudioScribe source
+    from enum import Enum
+
+    class StrEnum(str, Enum):  # type: ignore[no-redef]
+        def __str__(self) -> str:
+            return str(self.value)
 
 
 class LlmErrorKind(StrEnum):
