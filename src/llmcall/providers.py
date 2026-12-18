@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .errors import POLICY, LlmError, LlmErrorKind, LlmFailure, Retry, classify_exception, classify_response
+from .errors import MAX_RATE_LIMIT_WAIT_S, MAX_RETRY_AFTER_S, POLICY, LlmError, LlmErrorKind, LlmFailure, Retry, classify_exception, classify_response
 from .log import logged_call
 from .spec import LlmSpec
 
@@ -25,8 +25,6 @@ CONNECT_TIMEOUT_S = 10.0
 READ_TIMEOUT_S = 300.0  # streamed: silence between chunks
 NON_STREAM_READ_TIMEOUT_S = 900.0
 WRITE_POOL_TIMEOUT_S = 60.0
-MAX_RATE_LIMIT_WAIT_S = 60.0
-MAX_RETRY_AFTER_S = 60.0
 _MAX_ATTEMPTS = 1 + max(len(p.backoff_s) for p in POLICY.values() if p.retry is Retry.AUTO)
 
 # Models that accept the server-side refusal fallback beta (Haiku 5.5 does not).
@@ -65,11 +63,11 @@ def _http_libs() -> tuple[Any, ...]:
     return tuple(libs)
 
 
-def client_kwargs(sdk: Any = None) -> dict[str, Any]:
+def client_kwargs(sdk: Any = None, read: float = READ_TIMEOUT_S) -> dict[str, Any]:
     """No SDK retries; explicit timeout built from the SDK's own `Timeout` (a foreign httpx object is rejected)."""
     timeout_cls = getattr(sdk, "Timeout", None) or _http_libs()[0].Timeout
     return {"max_retries": 0,
-            "timeout": timeout_cls(WRITE_POOL_TIMEOUT_S, connect=CONNECT_TIMEOUT_S, read=READ_TIMEOUT_S)}
+            "timeout": timeout_cls(WRITE_POOL_TIMEOUT_S, connect=CONNECT_TIMEOUT_S, read=read)}
 
 
 def _with_retry(provider: str, send: Callable[[int, int], Any], *, api_error_cls: Any,
@@ -171,10 +169,7 @@ def call_anthropic(spec: LlmSpec, *, system: str, user: str, purpose: str, max_o
 def call_openai(spec: LlmSpec, *, system: str, user: str, purpose: str, max_output_tokens: int,
                 log_path: Path | None, sleep: Callable | None) -> LlmResult:
     openai = _load("openai", "pip install openai")
-    kw: dict[str, Any] = {"max_retries": 0,
-                          "timeout": openai.Timeout(WRITE_POOL_TIMEOUT_S, connect=CONNECT_TIMEOUT_S,
-                                                    read=NON_STREAM_READ_TIMEOUT_S)} \
-        if hasattr(openai, "Timeout") else client_kwargs(openai)
+    kw = client_kwargs(openai, read=NON_STREAM_READ_TIMEOUT_S)
     base = spec.base_url or os.environ.get("OPENAI_BASE_URL")
     if base:
         kw["base_url"] = base

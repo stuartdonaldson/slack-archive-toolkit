@@ -282,7 +282,8 @@ def classify_channel(name: str, channels_cfg: dict, all_bot: bool = False) -> tu
 
 
 def _is_bot(rec: dict, user_index: dict) -> bool:
-    if rec.get("subtype") == "bot_message":
+    # Same signals as export_logic._is_bot_author: bot_message subtype, a "B..." id, roster is_bot.
+    if rec.get("subtype") == "bot_message" or (rec.get("user") or "").startswith("B"):
         return True
     u = (user_index.get(rec.get("workspace") or "") or {}).get(rec.get("user") or "")
     return bool(isinstance(u, dict) and u.get("is_bot"))
@@ -613,14 +614,21 @@ def _url_ok(raw: str, allowed: set[str]) -> bool:
     return True
 
 
-def _dest_finding(dest: str, allowed: set[str]) -> bool:
-    """A Markdown link/reference destination that is neither an in-page anchor nor an allowed URL.
-    http(s) destinations are left to the bare-URL scan (one finding per URL); this catches the
-    rest: protocol-relative, other schemes, entity- or backslash-obfuscated https."""
+def _dest_allowed(dest: str, allowed: set[str]) -> bool:
+    """A Markdown link/reference destination (optionally <...>) that is an in-page anchor or an
+    allowed URL."""
     d = dest[1:-1] if dest.startswith("<") and dest.endswith(">") else dest
-    if not d or d.startswith("#") or re.match(r"https?://", d, re.I):
+    return d.startswith("#") or _url_ok(d, allowed)
+
+
+def _dest_finding(dest: str, allowed: set[str]) -> bool:
+    """A destination that is not allowed. http(s) destinations are left to the bare-URL scan (one
+    finding per URL); this catches the rest: protocol-relative, other schemes, entity- or
+    backslash-obfuscated https."""
+    d = dest.strip("<>")
+    if not d or re.match(r"https?://", d, re.I):
         return False
-    return not _url_ok(d, allowed)
+    return not _dest_allowed(dest, allowed)
 
 
 def validate_output(text: str, allowed: set[str]) -> list[dict]:
@@ -645,14 +653,10 @@ def strip_links(text: str, allowed: set[str]) -> tuple[str, list[dict]]:
     autolinks; turns Markdown links to unknown destinations into their text; deletes other
     unknown URLs. Returns (text, residual findings); residual should be empty."""
 
-    def dest_ok(d: str) -> bool:
-        d = d[1:-1] if d.startswith("<") and d.endswith(">") else d
-        return d.startswith("#") or _url_ok(d, allowed)
-
     text = _IMAGE_RE.sub("", text)
     text = _TAG_RE.sub("", text)
-    text = _MD_LINK_RE.sub(lambda m: m.group(0) if dest_ok(m.group(2)) else m.group(1), text)
-    text = _REF_DEF_RE.sub(lambda m: m.group(0) if dest_ok(m.group(1)) else "", text)
+    text = _MD_LINK_RE.sub(lambda m: m.group(0) if _dest_allowed(m.group(2), allowed) else m.group(1), text)
+    text = _REF_DEF_RE.sub(lambda m: m.group(0) if _dest_allowed(m.group(1), allowed) else "", text)
     text = _AUTOLINK_RE.sub(lambda m: m.group(0) if _url_ok(m.group(1), allowed) else "", text)
     text = _WWW_RE.sub("", text)
 
