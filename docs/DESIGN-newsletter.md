@@ -1,6 +1,6 @@
 # DESIGN — Regional newsletter generator and reusable LLM call module
 
-**Status:** Reviewed design (sat-beq, review sat-xfd). Not implemented. See §8 Review log.
+**Status:** Implemented (scripts/newsletter.py; slackbackup newsletter build pending W5). Reviewed design (sat-beq, review sat-xfd); W4 dry-run trial on real digests in sat-ju3. See §8 Review log.
 **Scope:** `src/llmcall/` (new, provider-neutral LLM call package), `src/slackbackup/newsletter.py` +
 `newsletter_logic.py` (new), `scripts/newsletter.py` (new entry point), `config/newsletter-regions.json`
 (new), the regional prompt template, and their tests. **No existing file under `src/` is edited** in

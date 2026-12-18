@@ -81,6 +81,7 @@ against this vision, not an accepted shortcut.
   channels. The same bulk call also prunes already-tracked channels that have since become
   archived, or are missing entirely from a complete full-tier scan (`shuttered*` exempt,
   never on a truncated scan) — see `docs/DESIGN-files.md` §Pruning archived/missing channels.
+- **Regional newsletter** (`scripts/newsletter.py --region <key>`; `slackbackup newsletter build` pending W5) — packages a region's digest messages (priority region first, configured nearby regions condensed) with a prompt and sends them to a configurable LLM (`--llm provider:model`), then link-checks the Markdown reply. Manual, not nightly — see `docs/DESIGN-newsletter.md`, `docs/OPERATIONS.md` §Regional newsletter.
 - **Channel catalog** (`catalog show`) — a persistent, two-tier (fast member-only / explicit
   full) cache of channel metadata (description, creator, created, private/archived flags) plus
   this app's own recency bookkeeping (`registered_at`, `last_posted`) — see `docs/DESIGN-files.md`.

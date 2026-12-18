@@ -379,3 +379,86 @@ write the old names). So do these in order:
 5. `./slackbackup export prune` (dry run: lists deletes and moves), then `./slackbackup export prune --apply`. Afterwards the
    top level of `~/slack-exports` holds one digest per month per job (select-all upload); `previous/` holds rollback copies. Add `--include-files` once to
    clear old dated `-files-{as_of}` snapshots after confirming each fixed sidecar exists.
+
+## Regional newsletter (sat-ju3)
+
+Generates one Markdown newsletter for a chosen region from the monthly digests in
+`~/slack-exports` (read-only). Manual command only, not part of the nightly job. Design:
+docs/DESIGN-newsletter.md. Until `slackbackup newsletter build` is registered (W5), run the script.
+
+### Run
+
+```bash
+scripts/newsletter.py --region kirkland --dry-run     # free, offline: package size, prompt, report
+scripts/newsletter.py --region kirkland               # one paid call, default model
+scripts/newsletter.py --region kirkland --llm anthropic:claude-sonnet-5-5   # cheaper model
+scripts/newsletter.py --region kirkland --llm fake:echo                     # no-cost wiring test
+```
+
+Regions: pugetsound, kirkland, redmond, cascades, seattle, northsea, tundra (keys of
+`config/newsletter-regions.json`). Always dry-run first: it prints the estimated input tokens and
+writes the package for inspection. A non-dry run prints a cost line to stderr before the call, e.g.
+`calling anthropic:claude-opus-5-5; ~148566 input tokens; cost $1.23 worst case` (estimated input
+tokens plus the full `max_output_tokens`, at the prices table in `src/slackbackup/newsletter.py`;
+models without a price, other providers and `fake:` print `cost unknown`).
+
+### Flags
+
+| Flag | Meaning |
+|------|---------|
+| `--region KEY` | Required. Priority region. |
+| `--llm provider:model` | `anthropic:<model>`, `openai:<model>`, `fake:echo`, `fake:file=<path>`. Bare `claude-*` / `gpt-*` are inferred. Default: `$SLACKBACKUP_LLM`, else config `llm.default`. |
+| `--days N` / `--to YYYY-MM-DD` | Window length (default 30) and end (default: date of the newest post). |
+| `--effort low..max` | Anthropic only (default config `llm.effort`, `high`). |
+| `--budget-tokens N` | Input budget (default 150000); lowest-priority messages are trimmed to fit, primary/core never. |
+| `--exports-dir`, `--config`, `--out-dir` | Override digest dir, config file, output dir. |
+| `--dry-run` | No LLM call. |
+| `--force` | Overwrite an existing newsletter for the region/date. Without it a rerun exits 1 before any call. |
+| `--allow-link-strip` | De-link unknown URLs and publish instead of rejecting. |
+
+### Exit codes
+
+| Exit | Meaning |
+|------|---------|
+| 0 | Newsletter written (or dry run done). |
+| 1 | Failure: bad config/region, no digest for the window, primary/core over budget, output exists without `--force`, LLM error, truncated reply (`*.partial.md` kept). |
+| 2 | Link check failed: output saved as `newsletter-{region}-{to}.rejected.md`, findings in the report and stderr. Review, then rerun or use `--allow-link-strip`. |
+
+### Outputs
+
+Directory `~/slack-exports/newsletters/` (outside the repo; not touched by `export prune` or the
+nightly `llm-context/` rebuild). Files, with `{to}` the window end date:
+
+| File | Content |
+|------|---------|
+| `newsletter-{region}-{to}.md` | The newsletter (the deliverable). |
+| `newsletter-{region}-{to}.report.json` | Window, files used, per-channel dispositions, trimming, estimated and actual tokens, validation findings, warnings. |
+| `newsletter-{region}-{to}.input.json` | Dry run only: the exact package that would be sent. |
+| `newsletter-{region}-{to}.system.md` | Dry run only: the rendered system prompt. |
+| `newsletter-{region}-{to}.rejected.md` / `.partial.md` | Failure artefacts (exit 2 / truncated). |
+| `llm-calls.jsonl` | One line per call attempt (provider, model, sizes, timing); never prompt or reply text. |
+
+The package contains Slack message text. A real (non-fake) run sends it to the chosen provider.
+
+### Credentials and environment
+
+Credentials come from the environment only: `ANTHROPIC_API_KEY` (or `ant auth login`) for
+Anthropic, `OPENAI_API_KEY` for OpenAI. Nothing is read from config files. `SLACKBACKUP_LLM`
+sets the default `provider:model`. `LLMCALL_OFFLINE=1` makes every provider except `fake`
+fail before any SDK import (the test suite sets it; set it yourself to rehearse safely).
+Run with the uv1 venv python (`scripts/newsletter.py` uses it); `uv run` has no environment here.
+
+### Editing `config/newsletter-regions.json`
+
+Closed key set: unknown keys are errors. Per region: `workspace`, `label`, `nearby` (ordered
+list of region keys; order is also trim priority). The nearby-region graph is a geographic guess
+(decision D1 in docs/DESIGN-newsletter.md §8) and needs operator confirmation: edit the `nearby`
+lists, keeping every key a defined region. Channel globs live under `channels` (`core`, `ao`,
+`bot_log`, `exclude`); `window_days`, `budget_tokens`, `max_output_tokens`, `limits` and
+`llm.{default,effort}` are the other tunables. The prompt template is
+`docs/llm-context/prompts/newsletter-regional.md`.
+
+### Switching LLM
+
+Per run: `--llm provider:model`. Per shell: `export SLACKBACKUP_LLM=anthropic:claude-sonnet-5-5`.
+Permanently: `llm.default` in the config.
