@@ -9,12 +9,12 @@ Typical wiring (sat-8jl public API):
     cfg = load_config(path)                                  # ConfigError
     ds = load_digests(exports_dir, cfg["digest_prefix"], days, to)   # NewsletterError
     system = render_system_prompt(template_text, cfg, region, ds.window_from, ds.window_to)
-    pkg, report = build_package(ds, cfg, region)
-    pkg, trimmed = fit_budget(pkg, system, budget_tokens)    # BudgetError
+    pkg, report, redacted = build_package(ds, cfg, region)  # redacted: PII strings removed (never written)
+    pkg, trimmed = fit_budget(pkg, system, budget_tokens, cpt)   # BudgetError; cpt = chars per token
     user = render_user_turn(pkg)
     allowed = allowed_urls(pkg)
-    findings = validate_output(reply, allowed)               # [] == clean
-    text, residual = strip_links(reply, allowed)             # --allow-link-strip
+    findings = validate_output(reply, allowed, redacted)     # [] == clean
+    text, residual = strip_links(reply, allowed, redacted)   # --allow-link-strip
     warnings = check_structure(reply, label)
 
 Slack text never reaches the system prompt: render_system_prompt takes config values only.
@@ -34,7 +34,6 @@ from slackbackup.selector_logic import matches_selector
 
 SCHEMA_CONFIG = "newsletter-config-v1"
 SCHEMA_INPUT = "newsletter-input-v1"
-CHARS_PER_TOKEN = 3.0
 TRUNCATED_SUFFIX = "…[truncated]"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
@@ -65,7 +64,7 @@ class BudgetError(NewsletterError):
 _TOP_KEYS = {"schema", "exports_dir", "digest_prefix", "prompt", "window_days", "budget_tokens",
              "max_output_tokens", "llm", "channels", "limits", "regions"}
 _LLM_KEYS = {"default", "effort"}
-_CHANNEL_KEYS = {"core", "ao", "bot_log", "exclude"}
+_CHANNEL_KEYS = {"core", "ao", "bot_log", "exclude", "venue"}
 _LIMIT_KEYS = {"message_chars", "replies_per_thread"}
 _REGION_KEYS = {"workspace", "label", "nearby"}
 
@@ -298,17 +297,95 @@ def _resolve_mentions(text: str, ws_users: dict) -> str:
     def sub(m: re.Match) -> str:
         u = ws_users.get(m.group(1))
         name = u.get("display_name") if isinstance(u, dict) else None
-        return "@" + (name or "unknown-user")
+        return "@" + _f3_name(name or "")
     return _MENTION_RE.sub(sub, text)
+
+
+# --------------------------------------------------------------------------- privacy (sat-e0m)
+# Input-side redaction, applied before anything reaches the package. Rules (docs/DESIGN-newsletter.md §2.6):
+# display names lose any "(...)" suffix (the F3 name is kept); a 2-3 word capitalised alphabetic parenthetical is
+# taken as a real name and also removed from message text; emails and phone numbers are removed everywhere;
+# street addresses are removed outside venue channels (channels.venue) and inside them when the message has a
+# residential cue. Every removed string goes on the redaction list that validate_output checks the reply against.
+
+_PAREN_RE = re.compile(r"\s*\(([^()]*)\)")
+_REAL_NAME_RE = re.compile(r"[A-Z][a-z'’-]+(?: [A-Z][a-z'’-]+){1,2}")
+_SLACK_EMAIL_RE = re.compile(r"<mailto:[^>]*>", re.I)
+_SLACK_TEL_RE = re.compile(r"<tel:[^>]*>", re.I)
+_EMAIL_RE = re.compile(r"[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+_PHONE_RE = re.compile(r"(?<![\w/])(?:\+?1[-.\s]?)?(?:\(\d{3}\)\s?|\d{3}[-.\s])\d{3}[-.\s]\d{4}(?![\w/])")
+_ADDRESS_RE = re.compile(
+    r"\b\d{2,6}\s+(?:[NSEW]{1,2}\.?\s+)?(?:\d+(?:st|nd|rd|th)\s+|[A-Z][a-z]+\s+){1,3}"
+    r"(?i:st|street|ave|avenue|rd|road|dr|drive|ln|lane|ct|court|pl|place|way|blvd|boulevard|cir|circle"
+    r"|pkwy|parkway|ter|terrace|hwy|highway)\b\.?(?:\s+[NSEW]{1,2}\b)?")
+_RESIDENTIAL_RE = re.compile(r"\b(?:home|house|casa|my place|our place|backyard|back yard|driveway|garage"
+                             r"|apartment|apt|condo)\b", re.I)
+# Words that make a parenthetical a role or place, not a real name ("Hermit (Redmond Region)"); region labels are
+# added from the config.
+NOT_NAME_WORDS = frozenset({"region", "nantan", "comz", "nation", "site", "ao", "q", "weaselshaker", "emeritus",
+                            "former", "retired", "ambassador", "team", "crew", "dad", "father", "son", "brother",
+                            "lake", "park", "mount", "mt", "point", "island", "river", "creek", "hill", "valley",
+                            "bay", "beach", "sound", "city", "town", "county", "north", "south", "east", "west",
+                            "old", "new", "fear", "territory", "trail", "field"})
+REDACTED = {"email": "[email removed]", "phone": "[phone removed]", "address": "[address removed]"}
+
+
+def _f3_name(name: str, real_names: Optional[set] = None, not_names: frozenset = NOT_NAME_WORDS) -> str:
+    """Display name without "(...)" suffixes; name-like parentheticals (2-3 capitalised words, none in
+    `not_names`) go on `real_names`."""
+    if real_names is not None:
+        for m in _PAREN_RE.finditer(name):
+            inner = m.group(1).strip()
+            if _REAL_NAME_RE.fullmatch(inner) and not {w.lower() for w in inner.split()} & not_names:
+                real_names.add(inner)
+    return _PAREN_RE.sub("", name).strip() or "unknown-user"
+
+
+def redact_text(text: str, redacted: set, *, keep_addresses: bool, real_names: frozenset = frozenset()) -> str:
+    """Removes emails, phone numbers, known real names and (unless `keep_addresses` and no residential cue) street
+    addresses; every removed string is added to `redacted`."""
+    def cut(kind: str):
+        def sub(m: re.Match) -> str:
+            redacted.add(m.group(0).rstrip(".,;:"))
+            return REDACTED[kind]
+        return sub
+    text = _SLACK_EMAIL_RE.sub(cut("email"), text)
+    text = _SLACK_TEL_RE.sub(cut("phone"), text)
+    text = _EMAIL_RE.sub(cut("email"), text)
+    text = _PHONE_RE.sub(cut("phone"), text)
+    if not keep_addresses or _RESIDENTIAL_RE.search(text):
+        text = _ADDRESS_RE.sub(cut("address"), text)
+    for name in real_names:
+        rx = re.compile(r"\s*\(\s*" + re.escape(name) + r"\s*\)|\b" + re.escape(name) + r"\b", re.I)
+        if rx.search(text):
+            redacted.add(name)
+            text = re.sub(r"  +", " ", rx.sub("", text))
+    return text
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^0-9a-z]+", "", s.lower())
+
+
+def _term_re(term: str) -> re.Pattern:
+    """A redaction term as whole alphanumeric tokens, any punctuation/spacing/case between them."""
+    tokens = re.findall(r"[0-9a-z]+", term.lower())
+    return re.compile(r"(?<![0-9a-z])" + r"[^0-9a-z]*".join(tokens) + r"(?![0-9a-z])", re.I)
+
+
+def _mask(s: str) -> str:
+    return s[:2] + "***"
 
 
 def _has_content(rec: dict) -> bool:
     return bool((rec.get("text") or "").strip()) or bool(rec.get("files"))
 
 
-def _slim(rec: dict, ws_users: dict, limits: dict) -> dict:
-    """Kept fields only; empty links/files/reactions are omitted to save tokens."""
-    text = _resolve_mentions(rec.get("text") or "", ws_users)
+def _slim(rec: dict, ws_users: dict, limits: dict, privacy: dict) -> dict:
+    """Kept fields only; empty links/files/reactions are omitted to save tokens. `privacy`: {redacted (set, filled),
+    real_names, keep_addresses} for redact_text."""
+    text = redact_text(_resolve_mentions(rec.get("text") or "", ws_users), privacy["redacted"],
+                       keep_addresses=privacy["keep_addresses"], real_names=privacy["real_names"])
     cap = limits["message_chars"]
     if len(text) > cap:
         text = text[:cap] + TRUNCATED_SUFFIX
@@ -316,12 +393,17 @@ def _slim(rec: dict, ws_users: dict, limits: dict) -> dict:
     if not author:
         u = ws_users.get(rec.get("user") or "")
         author = (u.get("display_name") if isinstance(u, dict) else None) or "unknown-user"
+    author = _f3_name(author)
     out: dict = {"posted_at_local": rec.get("posted_at_local"), "author": author,
                  "text": text, "message_url": rec.get("message_url")}
-    links = [l["url"] for l in rec.get("links") or [] if isinstance(l, dict) and l.get("url")]
+    links = [l["url"] for l in rec.get("links") or [] if isinstance(l, dict) and l.get("url")
+             and not re.match(r"(?:mailto|tel):", l["url"], re.I)
+             and redact_text(l["url"], set(), keep_addresses=True, real_names=privacy["real_names"]) == l["url"]]
     if links:
         out["links"] = links
-    files = [{"title": f.get("title") or f.get("name"), "permalink": f.get("permalink")}
+    files = [{"title": redact_text(f.get("title") or f.get("name") or "", privacy["redacted"],
+                                   keep_addresses=privacy["keep_addresses"], real_names=privacy["real_names"]),
+              "permalink": f.get("permalink")}
              for f in rec.get("files") or [] if isinstance(f, dict) and f.get("permalink")]
     if files:
         out["files"] = files
@@ -338,10 +420,12 @@ def _ts(rec: dict) -> float:
         return 0.0
 
 
-def build_package(ds: DigestSet, cfg: dict, region_key: str) -> tuple[dict, dict]:
-    """Selects, classifies and slims. Returns (package, report). The package is the
+def build_package(ds: DigestSet, cfg: dict, region_key: str) -> tuple[dict, dict, frozenset]:
+    """Selects, classifies, slims and redacts. Returns (package, report, redacted). The package is the
     newsletter-input-v1 dict (not yet budget-trimmed); the report holds per-channel
-    dispositions ({workspace, channel, disposition, rule, messages}) and counts."""
+    dispositions ({workspace, channel, disposition, rule, messages}) and counts (never names or text);
+    `redacted` is the redaction list (real names, emails, phones, addresses removed) for validate_output; it
+    must not be written anywhere."""
     primary, nearby = region_scope(cfg, region_key)
     scope_ws = {primary["workspace"]: ("primary", primary)}
     for n in nearby:
@@ -360,6 +444,19 @@ def build_package(ds: DigestSet, cfg: dict, region_key: str) -> tuple[dict, dict
         for ws, users in (doc.get("user_index") or {}).items():
             if isinstance(users, dict):
                 user_index.setdefault(ws, {}).update(users)
+
+    # Real names from display-name parentheticals, collected before any text is slimmed.
+    real_names: set[str] = set()
+    not_names = NOT_NAME_WORDS | {w.lower() for r in cfg["regions"].values() for w in r["label"].split()}
+    for doc in ds.docs:
+        for rec in (r for m in doc.get("messages") or [] for r in [m, *(m.get("replies") or [])]):
+            _f3_name(rec.get("display_name") or "", real_names, not_names)
+    for users in user_index.values():
+        for u in users.values():
+            if isinstance(u, dict):
+                _f3_name(u.get("display_name") or "", real_names, not_names)
+    redacted: set[str] = set()
+    frozen_names = frozenset(real_names)
 
     # In-window roots, de-duplicated by (workspace, channel_id, ts); newest doc first.
     seen: set[tuple] = set()
@@ -397,6 +494,8 @@ def build_package(ds: DigestSet, cfg: dict, region_key: str) -> tuple[dict, dict
             dropped_by_rule[disposition] = dropped_by_rule.get(disposition, 0) + 1
             continue
         priority, region = scope_ws[ws]
+        privacy = {"redacted": redacted, "real_names": frozen_names,
+                   "keep_addresses": matches_selector(ch_cfg["venue"], name)}
 
         def keep(r: dict) -> bool:                       # roots and replies alike
             return (r.get("subtype") not in NOISE_SUBTYPES and _has_content(r)
@@ -406,7 +505,7 @@ def build_package(ds: DigestSet, cfg: dict, region_key: str) -> tuple[dict, dict
         for m in msgs:
             if not keep(m):
                 continue
-            slim = _slim(m, ws_users, limits)
+            slim = _slim(m, ws_users, limits, privacy)
             replies = [r for r in sorted(m.get("replies") or [], key=_ts)
                        if keep(r) and (_local_date(r) or ds.window_to) <= ds.window_to]
             omitted = 0
@@ -414,7 +513,7 @@ def build_package(ds: DigestSet, cfg: dict, region_key: str) -> tuple[dict, dict
                 omitted = len(replies) - cap
                 replies = replies[:KEPT_HEAD_REPLIES] + replies[-(cap - KEPT_HEAD_REPLIES):]
             if replies:
-                slim["replies"] = [_slim(r, ws_users, limits) for r in replies]
+                slim["replies"] = [_slim(r, ws_users, limits, privacy) for r in replies]
             if omitted:
                 slim["replies_omitted"] = omitted
             recs.append((_ts(m), slim))
@@ -425,8 +524,8 @@ def build_package(ds: DigestSet, cfg: dict, region_key: str) -> tuple[dict, dict
         channels_out.append({
             "region": region["label"], "priority": priority, "tier": disposition,
             "workspace": ws, "channel": name, "channel_url": c.get("channel_url"),
-            "topic": _resolve_mentions(c.get("topic") or "", ws_users),
-            "description": _resolve_mentions(c.get("description") or "", ws_users),
+            **{k: redact_text(_resolve_mentions(c.get(k) or "", ws_users), redacted, real_names=frozen_names,
+                              keep_addresses=privacy["keep_addresses"]) for k in ("topic", "description")},
             "messages": [s for _, s in recs],
             "_order": (0 if priority == "primary" else 1, order[ws], 0 if disposition == "core" else 1, name),
         })
@@ -438,7 +537,9 @@ def build_package(ds: DigestSet, cfg: dict, region_key: str) -> tuple[dict, dict
     leadership = []
     for entry in (ds.docs[0].get("leadership") or {}).get("by_region") or []:
         if entry.get("region") in wanted:
-            roles = [r for r in entry.get("roles") or [] if r.get("is_current") is True]
+            roles = [{**r, "f3_name": _f3_name(r.get("f3_name") or ""),
+                      "source_display_names": [_f3_name(n) for n in r.get("source_display_names") or []]}
+                     for r in entry.get("roles") or [] if r.get("is_current") is True]
             if roles:
                 leadership.append({**entry, "roles": roles})
 
@@ -455,8 +556,13 @@ def build_package(ds: DigestSet, cfg: dict, region_key: str) -> tuple[dict, dict
         "files": list(ds.files), "skipped": list(ds.skipped), "warnings": list(ds.warnings),
         "channels": report_channels,
         "counts": {"dropped_channels_by_rule": dropped_by_rule, **bucket_counts(package)},
+        "redactions": len(redacted | frozen_names),
     }
-    return package, report
+    # A string redacted in one place but kept elsewhere (a venue address in an event channel) was sent, so it may
+    # be published; real names never are.
+    sent = _norm(package_json(package))
+    terms = frozen_names | {t for t in redacted if _norm(t) and _norm(t) not in sent}
+    return package, report, frozenset(terms)
 
 
 def bucket_counts(package: dict) -> dict:
@@ -477,12 +583,14 @@ def package_json(package: dict) -> str:
     return text.replace("<", "\\u003c").replace(">", "\\u003e")
 
 
-def estimate_tokens(*texts: str) -> int:
-    """Conservative: ceil(total chars / 3.0). No network."""
-    return math.ceil(sum(len(t) for t in texts) / CHARS_PER_TOKEN)
+def estimate_tokens(*texts: str, chars_per_token: float) -> int:
+    """ceil(total chars / chars_per_token). The ratio comes from the model registry (llmcall.chars_per_token,
+    calibrated against recorded actuals). No network."""
+    return math.ceil(sum(len(t) for t in texts) / chars_per_token)
 
 
-def fit_budget(package: dict, system_prompt: str, budget_tokens: int) -> tuple[dict, dict]:
+def fit_budget(package: dict, system_prompt: str, budget_tokens: int,
+               chars_per_token: float) -> tuple[dict, dict]:
     """Drops whole messages (with replies), oldest first, from nearby/other, primary/other,
     nearby/core in that order until estimate_tokens(package, system_prompt) <= budget. Returns
     (trimmed package copy, trimmed) where trimmed = {bucket: dropped_count, 'replies_omitted': n}
@@ -491,7 +599,7 @@ def fit_budget(package: dict, system_prompt: str, budget_tokens: int) -> tuple[d
     sys_chars = len(system_prompt)
     trimmed: dict[str, int] = {}
     # Reserve room for the `trimmed` counts added after the size loop.
-    max_chars = int(budget_tokens * CHARS_PER_TOKEN) - TRIMMED_RESERVE_CHARS
+    max_chars = int(budget_tokens * chars_per_token) - TRIMMED_RESERVE_CHARS
 
     def excess() -> int:
         return len(package_json(pkg)) + sys_chars - max_chars
@@ -517,7 +625,8 @@ def fit_budget(package: dict, system_prompt: str, budget_tokens: int) -> tuple[d
             pkg["channels"] = [c for c in pkg["channels"] if c["messages"]]
         over = excess()                                  # exact: channel overhead, commas
     if over > 0:
-        raise BudgetError(f"primary/core input ~{estimate_tokens(package_json(pkg), system_prompt)} tokens "
+        est = estimate_tokens(package_json(pkg), system_prompt, chars_per_token=chars_per_token)
+        raise BudgetError(f"primary/core input ~{est} tokens "
                           f"exceeds budget {budget_tokens}; lower --days or raise --budget-tokens")
     ro = sum(m.get("replies_omitted", 0) for c in pkg["channels"] for m in c["messages"])
     if ro:
@@ -631,9 +740,20 @@ def _dest_finding(dest: str, allowed: set[str]) -> bool:
     return not _dest_allowed(dest, allowed)
 
 
-def validate_output(text: str, allowed: set[str]) -> list[dict]:
-    """Deterministic link check. Returns findings [{'kind': 'image'|'tag'|'url'|'link', 'value'}];
-    empty means clean. Every http(s):// substring (links, autolinks, bare, HTML attributes) must
+def _privacy_findings(text: str, redacted: frozenset) -> list[dict]:
+    """Any email, phone number, or redaction-list term (normalised, case-insensitive). Values are masked so the
+    report and stderr never repeat the string."""
+    findings = [{"kind": "email", "value": _mask(m.group(0))} for m in _EMAIL_RE.finditer(text)]
+    findings += [{"kind": "phone", "value": _mask(m.group(0))} for m in _PHONE_RE.finditer(text)]
+    prose = _URL_RE.sub(" ", text)  # an allowed URL may carry a term in its slug; URLs are the link check's job
+    findings += [{"kind": "redact", "value": _mask(t)} for t in sorted(redacted) if _term_re(t).search(prose)]
+    return findings
+
+
+def validate_output(text: str, allowed: set[str], redacted: frozenset = frozenset()) -> list[dict]:
+    """Deterministic link + privacy check. Returns findings [{'kind': 'image'|'tag'|'url'|'link'|'email'|'phone'|
+    'redact', 'value'}]; empty means clean. Privacy: any email or phone number, or any `redacted` term
+    (build_package's redaction list). Every http(s):// substring (links, autolinks, bare, HTML attributes) must
     be in `allowed`; any non-http Markdown link or reference destination other than '#anchor', and
     any bare GFM www. autolink, is a finding; any Markdown image or raw HTML tag is a finding
     regardless."""
@@ -645,13 +765,14 @@ def validate_output(text: str, allowed: set[str]) -> list[dict]:
     findings += [{"kind": "url", "value": m.group(0)} for m in _WWW_RE.finditer(text)]
     findings += [{"kind": "url", "value": _clean_url(m.group(0))} for m in _URL_RE.finditer(text)
                  if not _url_ok(m.group(0), allowed)]
-    return findings
+    return findings + _privacy_findings(text, redacted)
 
 
-def strip_links(text: str, allowed: set[str]) -> tuple[str, list[dict]]:
+def strip_links(text: str, allowed: set[str], redacted: frozenset = frozenset()) -> tuple[str, list[dict]]:
     """--allow-link-strip: removes images, raw tags, unknown reference definitions and www.
     autolinks; turns Markdown links to unknown destinations into their text; deletes other
-    unknown URLs. Returns (text, residual findings); residual should be empty."""
+    unknown URLs; replaces emails, phone numbers and exact redaction-list terms. Returns (text, residual
+    findings); a redaction term the reply reworded stays a residual finding (still rejected)."""
 
     text = _IMAGE_RE.sub("", text)
     text = _TAG_RE.sub("", text)
@@ -664,7 +785,11 @@ def strip_links(text: str, allowed: set[str]) -> tuple[str, list[dict]]:
         raw = m.group(0)
         return raw if _url_ok(raw, allowed) else raw[len(_clean_url(raw)):]
     text = _URL_RE.sub(bare, text)
-    return text, validate_output(text, allowed)
+    text = _EMAIL_RE.sub(REDACTED["email"], text)
+    text = _PHONE_RE.sub(REDACTED["phone"], text)
+    for t in sorted(redacted, key=len, reverse=True):
+        text = re.sub(re.escape(t), "[removed]", text, flags=re.I)
+    return text, validate_output(text, allowed, redacted)
 
 
 def check_structure(text: str, label: str) -> list[str]:

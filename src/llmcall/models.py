@@ -17,6 +17,10 @@ from typing import Any, Optional
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config" / "llm-models.json"
 ENV_PATH = "LLMCALL_MODELS"
 _PRICE_KEYS = ("input", "output", "cache_read", "cache_write")
+# Pre-call size estimate: characters per input token when a provider sets none. Calibrated 2026-12-18 from the
+# Kirkland newsletter run (claude-opus-5-5: 447,732 chars -> 208,719 input tokens = 2.15) rounded down for margin;
+# lower = more conservative (larger estimate). Recalibrate from llm-calls.jsonl input_delta_pct.
+DEFAULT_CHARS_PER_TOKEN = 2.0
 
 
 @dataclass(frozen=True)
@@ -27,6 +31,7 @@ class Provider:
     base_url: Optional[str] = None
     key_url: Optional[str] = None
     price_source: Optional[str] = None
+    chars_per_token: float = DEFAULT_CHARS_PER_TOKEN   # pre-call estimate ratio (registry providers.*.chars_per_token)
 
     def key_status(self) -> str:
         """'set' or 'missing'. Never returns or prints the value."""
@@ -108,8 +113,13 @@ def _load(p: Path, _mtime_ns: int) -> Registry:
     doc: dict[str, Any] = json.loads(p.read_text(encoding="utf-8"))
     if doc.get("schema") != "llm-models-v1":
         raise ValueError(f"{p}: expected schema llm-models-v1")
+    for name, v in doc["providers"].items():
+        cpt = v.get("chars_per_token", DEFAULT_CHARS_PER_TOKEN)
+        if isinstance(cpt, bool) or not isinstance(cpt, (int, float)) or not 0.5 <= cpt <= 10:
+            raise ValueError(f"{p}: providers.{name}.chars_per_token must be a number in 0.5..10, got {cpt!r}")
     providers = {name: Provider(name=name, client=v["client"], key_env=v["key_env"], base_url=v.get("base_url"),
-                                key_url=v.get("key_url"), price_source=v.get("price_source"))
+                                key_url=v.get("key_url"), price_source=v.get("price_source"),
+                                chars_per_token=float(v.get("chars_per_token", DEFAULT_CHARS_PER_TOKEN)))
                  for name, v in doc["providers"].items()}
     models = tuple(_model(m, providers, str(p)) for m in doc["models"])
     index: dict[str, Model] = {}

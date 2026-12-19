@@ -127,7 +127,7 @@ Exit codes:
 |------|---------|
 | 0 | Newsletter written (with `--allow-link-strip`, possibly with links stripped — listed in report and stderr) |
 | 1 | Failure: config, no digests, primary/core over budget, output exists without `--force`, LLM error, truncated reply (`*.partial.md` kept) |
-| 2 | Output rejected by the link check: written as `newsletter-{region}-{to}.rejected.md`, findings in the report and stderr |
+| 2 | Output rejected by the link or personal-details check (§2.10): written as `newsletter-{region}-{to}.rejected.md`, findings in the report and stderr |
 
 An LLM error message names the error kind and suggested action (from the vendored policy table)
 and the request id, never provider message text.
@@ -148,7 +148,8 @@ and the request id, never provider message text.
     "core":    "all*,event*,calendar,1st-f*,2nd-f*,3rd-f*",
     "ao":      "ao-*,otb-*",
     "bot_log": "*bot_log*,*bot-log*",
-    "exclude": "test-*,*-test"
+    "exclude": "test-*,*-test",
+    "venue":   "event*,calendar"
   },
   "limits": { "message_chars": 2000, "replies_per_thread": 20 },
   "regions": {
@@ -283,12 +284,25 @@ Slimming (all deterministic; JSON serialised with sorted keys so the package is 
   cancellations); `replies_omitted` records the gap.
 - `leadership.by_region` filtered to entries whose `region` equals `"F3 " + label` of a supplied
   region, keeping only roles with `is_current` true.
+- Personal details are redacted before packaging (§2.10).
 
 ### 2.8 Token budgeting
 
-Estimate: `ceil((len(package_json) + len(system_prompt)) / 3.0)` characters per token —
-deliberately conservative for URL-heavy JSON; no network call. The report records the estimate
-and, after a real call, the provider's `input_tokens`, so the divisor can be recalibrated.
+Estimate: `ceil((len(user_turn) + len(system_prompt)) / chars_per_token)`; no network call. The
+ratio is per provider in `config/llm-models.json` (`providers.*.chars_per_token`, read through
+`llmcall.chars_per_token(spec)`; default `llmcall.DEFAULT_CHARS_PER_TOKEN` = 2.0 for `fake:` and
+custom endpoints). Calibration (sat-sbf): the 2026-12-17 Kirkland run measured 447,732 chars →
+208,719 Opus 5.5 input tokens = 2.15 chars/token (the old 3.0 divisor was 40% low); anthropic is set
+to 2.0 for margin, openai/google reuse it uncalibrated. Recalibrate from `llm-calls.jsonl`
+`input_delta_pct` (should stay ≤ 0). The report records `chars_per_token`, the estimate and, after
+a real call, the provider's `input_tokens`.
+
+Effective budget = min(`--budget-tokens`/`budget_tokens`, 80% of the model's registry `context`,
+`context − max_output_tokens`); when the window lowers it a note is printed and the report keeps
+both `budget_tokens` (effective) and `budget_requested`. So a smaller-window model (claude-haiku-4-5,
+200k → 160k) is auto-trimmed, and if `primary/core` alone exceeds the capped budget the build
+fails before any call, naming the context window. Models with no registry `context` are not
+capped. The worst-case cost is the calibrated estimate plus all `max_output_tokens`.
 
 Measured on live data (2026-12-17 digests, all seven workspaces, 30-day window, roughly slimmed,
 at 3.5 chars/token): `core` ≈ 62k tokens (24 channels), `other` ≈ 80k (45), AO ≈ 425k (excluded),
@@ -312,6 +326,35 @@ trimmed; if it alone exceeds the budget the build fails (exit 1) telling the ope
 - The existing `newsletter.md` stays the interactive (ChatGPT Project) prompt and is not changed.
 
 ---
+
+### 2.10 Personal details (sat-e0m)
+
+Input side (`build_package`, before any text reaches the package):
+- Display names (authors, resolved mentions, leadership `f3_name`/`source_display_names`) lose any
+  `(…)` suffix; the F3 name before it is kept. A suffix of 2–3 capitalised alphabetic words with
+  no role/place word (`NOT_NAME_WORDS` + config region labels) is taken as a real name and is
+  also removed from message text.
+- Emails and phone numbers (including Slack `<mailto:…>`/`<tel:…>` and `mailto:`/`tel:` links)
+  are replaced by `[email removed]`/`[phone removed]` in every channel.
+- Street addresses (`<number> [dir] <Street words> <St|Ave|Rd|…> [dir]`) are replaced by
+  `[address removed]` outside venue channels (`channels.venue`, default `event*,calendar`), and
+  inside them when the message has a residential cue (home, house, casa, my/our place, backyard,
+  driveway, garage, apartment, condo). Rationale: event channels carry public venues; home
+  gatherings announced in `all-*`/`3rd-f` channels are the leak case.
+- Every removed string goes on the redaction list (real names always; other strings only when not
+  also present in the sent package, e.g. a venue address kept elsewhere). The list is held in
+  memory only; the report records only the count (`redactions`).
+
+Output side (`validate_output`): any email, any phone number, and any redaction-list term found in
+the reply's prose (URLs excluded; matched as whole alphanumeric tokens, case and punctuation
+ignored, so reformatting does not evade it) is a finding of
+kind `email`/`phone`/`redact`, values masked (`Jo***`). Rejected by default (exit 2) like bad
+links; `--allow-link-strip` replaces exact occurrences, and a reworded term stays a residual
+finding (still rejected). Known limits: a real name used as the whole display name is not
+detectable; a place-name suffix not in the word list is over-matched (false reject, never a
+leak). File titles are redacted like text; a link URL carrying an email, phone, address or real
+name is dropped. Checked against the 2026-12-17 Kirkland output: both leaks (the real name
+and the home address) are flagged.
 
 ## 3. `llmcall` — reusable LLM call package
 

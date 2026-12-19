@@ -17,12 +17,12 @@ from typing import Callable, Optional
 from . import report
 from .errors import LlmError, LlmErrorKind, LlmFailure
 from .keys import load_key_file
-from .models import Model, Registry, format_models, load_registry
+from .models import DEFAULT_CHARS_PER_TOKEN, Model, Registry, format_models, load_registry
 from .providers import LlmResult, call_anthropic, call_fake, call_openai
 from .spec import LlmSpec, parse_spec, resolve_spec
 
-__all__ = ["LlmError", "LlmErrorKind", "LlmFailure", "LlmResult", "LlmSpec", "Model", "Registry", "call_text",
-           "estimate", "format_models", "load_key_file", "load_registry", "model_for", "parse_spec",
+__all__ = ["DEFAULT_CHARS_PER_TOKEN", "LlmError", "LlmErrorKind", "LlmFailure", "LlmResult", "LlmSpec", "Model", "Registry", "call_text",
+           "chars_per_token", "estimate", "format_models", "load_key_file", "load_registry", "model_for", "parse_spec",
            "resolve_spec"]
 
 
@@ -32,6 +32,13 @@ def model_for(spec: LlmSpec) -> Optional[Model]:
     if spec.provider == "fake" or spec.base_url:
         return None
     return load_registry().get(spec.model, spec.provider)
+
+
+def chars_per_token(spec: LlmSpec) -> float:
+    """Characters per input token for the pre-call estimate: the registry provider's `chars_per_token`, else
+    DEFAULT_CHARS_PER_TOKEN (fake and custom endpoints)."""
+    m = model_for(spec)
+    return m.provider.chars_per_token if m else DEFAULT_CHARS_PER_TOKEN
 
 
 def estimate(spec: LlmSpec, est_input_tokens: int, max_output_tokens: int) -> dict:

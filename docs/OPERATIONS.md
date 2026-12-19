@@ -407,7 +407,15 @@ llm estimate: anthropic:claude-opus-5-5 | in ~148,710 tok, out <= 32,000 tok | i
 llm: anthropic:claude-opus-5-5 | in 151,234 (est ~148,710, +1.7%), out 9,876 | cost $0.80 | 120.3s | retries 0 | stop end_turn
 ```
 
-Worst case = estimated input plus all `max_output_tokens` (32000). Actual tokens come from the
+The estimate uses the provider's calibrated `chars_per_token` from `config/llm-models.json`
+(2.0; the budget bounds actual tokens). A model whose context window is smaller than the budget
+gets it capped (printed note; e.g. haiku → 160,000); if primary/core still does not fit the run
+stops before any call. Worst case = estimated input plus all `max_output_tokens` (32000).
+
+Personal details: real names in display-name parentheses, emails, phone numbers and street
+addresses outside event/calendar channels are removed from the package; a reply containing an
+email, phone number or any removed string is rejected (exit 2, `.rejected.md`, masked findings).
+Review the `.rejected.md`; rerun or edit by hand. Details: docs/DESIGN-newsletter.md §2.10. Actual tokens come from the
 provider's usage; cost is computed from `config/llm-models.json`. Unpriced models and `fake:` show
 `n/a`. Both records are in `.report.json` (`estimate`, `call`); the summary is also appended to
 `llm-calls.jsonl` as `{"record": "summary", ...}`.

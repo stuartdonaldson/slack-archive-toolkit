@@ -4,14 +4,17 @@
   "providers": {
     "anthropic": {"client": "anthropic", "key_env": "ANTHROPIC_API_KEY",
                   "key_url": "https://platform.claude.com/settings/keys",
-                  "price_source": "https://platform.claude.com/docs/en/about-claude/pricing (cache_write = 5-minute write)"},
+                  "price_source": "https://platform.claude.com/docs/en/about-claude/pricing (cache_write = 5-minute write)",
+                  "chars_per_token": 2.0, "chars_per_token_note": "measured 2.15 on the JSON-heavy Kirkland newsletter package (opus 5.5, 2026-12-17); 2.0 for margin"},
     "openai":    {"client": "openai", "key_env": "OPENAI_API_KEY",
                   "key_url": "https://platform.openai.com/api-keys",
-                  "price_source": "https://developers.openai.com/api/docs/pricing (standard tier; no cache-write charge)"},
+                  "price_source": "https://developers.openai.com/api/docs/pricing (standard tier; no cache-write charge)",
+                  "chars_per_token": 2.0, "chars_per_token_note": "uncalibrated: anthropic value (conservative); recalibrate from llm-calls.jsonl"},
     "google":    {"client": "openai", "key_env": "GEMINI_API_KEY",
                   "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
                   "key_url": "https://aistudio.google.com/apikey",
-                  "price_source": "https://aistudio.google.com/docs/pricing (paid tier; output includes thinking; implicit caching only)"}
+                  "price_source": "https://aistudio.google.com/docs/pricing (paid tier; output includes thinking; implicit caching only)",
+                  "chars_per_token": 2.0, "chars_per_token_note": "uncalibrated: anthropic value (conservative); recalibrate from llm-calls.jsonl"}
   },
   "models": [
     {"id": "claude-opus-5-5", "provider": "anthropic", "aliases": ["opus5.5"], "context": 1000000, "max_output": 128000,

@@ -11,7 +11,8 @@
     "core": "all*,event*,calendar,1st-f*,2nd-f*,3rd-f*",
     "ao": "ao-*,otb-*",
     "bot_log": "*bot_log*,*bot-log*",
-    "exclude": "test-*,*-test"
+    "exclude": "test-*,*-test",
+    "venue": "event*,calendar"
   },
   "limits": { "message_chars": 2000, "replies_per_thread": 20 },
   "regions": {

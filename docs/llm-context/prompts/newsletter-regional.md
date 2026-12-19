@@ -79,6 +79,11 @@ regions, brevity is a valid reason; relevance to {{region}} PAX is the test.
 
 * Mentions are already resolved to `@DisplayName` in the data. Use F3 names / display names as
   shown; do not use real names.
+* Never publish personal details: no real names, personal/home street addresses, phone numbers or
+  email addresses, even if they appear in the data. The data has had these removed
+  (`[address removed]`, `[phone removed]`, `[email removed]`); for a gathering at a member's home
+  write "address in the post" and link the `message_url`. Public venue addresses from event
+  channels may be given.
 * Identities are workspace-local. Do not merge people across workspaces unless the data's
   leadership section shows the same `f3_name` in both `seen_in_workspaces`.
 * Attribute each material item to its poster by display name and link its `message_url`, e.g.

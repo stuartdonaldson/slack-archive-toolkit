@@ -24,11 +24,26 @@ BAD_FORMS = [("url", "- [bad](https://invented.example/x)"),
              ("link", "- [js](javascript:alert(1))"),
              ("link", "[2]: //refdef.example/p"),
              ("url", "- bare www.wwwhost.example/p"),
-             ("tag", "<iframe src=//frame.example/p>")]
+             ("tag", "<iframe src=//frame.example/p>"),
+             # personal details (sat-e0m): rejected like bad links, replaced under --allow-link-strip
+             ("email", "- write juice@mail.example"),
+             ("phone", "- call (425) 555-0100"),
+             ("redact", "- led by Josh Tufts"),
+             ("redact", "- party at 1234 maple ave ne")]
 BAD_REPLY = ("# F3 Kirkland Newsletter\n\n## F3 Kirkland\n\n- [ok](https://slack.example/f3kirkland/all-f3-kirkland/2)\n"
              f"- [paren]({PAREN_URL})\n" + "\n".join(row for _, row in BAD_FORMS) + "\n")
 BAD_HOSTS = ("invented.example", "evil.example", "protorel.example", "entity.example", "javascript:",
-             "refdef.example", "wwwhost.example", "frame.example", "![")
+             "refdef.example", "wwwhost.example", "frame.example", "![", "juice@", "555-0100", "Josh Tufts",
+             "1234 maple")
+# Input-side redaction rows (sat-e0m): (channel index, text, must vanish from the package, must stay).
+PII_ROWS = [(0, "Year end at 1234 Maple Ave NE, call <tel:425-555-0100|425-555-0100> or <mailto:a@b.example|a@b.example>",
+             ("1234 Maple", "555-0100", "a@b.example"), ("[address removed]", "[phone removed]")),
+            (1, "Kickoff meets at 400 NW Gilman Blvd, Issaquah", (), ("400 NW Gilman Blvd",)),
+            (1, "Afterparty at my house, 77 Oak Ct", ("77 Oak Ct",), ("my house",)),
+            (0, "shout out to <@U1> and josh tufts", ("Josh Tufts", "josh tufts", "Juice ("), ("@Juice",)),
+            (0, "flyer attached", ("555-0199", "evil@x.example"), ("[phone removed]",))]
+FLYER = {"files": [{"title": "Josh Tufts flyer 425-555-0199", "permalink": "https://slack.example/f/1"}],
+         "links": [{"url": "https://form.example/?to=evil@x.example"}]}
 
 
 def _msg(ws, cid, chan, i, text, **extra):
@@ -59,10 +74,13 @@ def _digest():
     msgs[4]["links"] = [{"url": PAREN_URL, "label": "wiki", "type": "external"}]
     msgs[2]["replies"] = [_msg("f3kirkland", "K1", "all-f3-kirkland", 900, "cancelled, outcome reply")]
     msgs.append(_msg("f3kirkland", "K2", "event-kickoff", 800, "preblast", subtype="bot_message"))
+    for k, (ci, text, _, _) in enumerate(PII_ROWS):
+        ws, cid, chan = chans[ci]
+        msgs.append(_msg(ws, cid, chan, 700 + k, text, **(FLYER if text == "flyer attached" else {})))
     return {"schema_version": 7, "export_scope": {"from": "2026-11-01"},
             "channels": [{"workspace": w, "channel_id": c, "channel": n, "channel_url": f"https://slack.example/{w}/{n}"}
                          for w, c, n in chans],
-            "messages": msgs, "user_index": {"f3kirkland": {"U1": {"display_name": "Juice", "is_bot": False}}},
+            "messages": msgs, "user_index": {"f3kirkland": {"U1": {"display_name": "Juice (Josh Tufts)", "is_bot": False}}},
             "leadership": {"by_region": []}}
 
 
@@ -101,7 +119,7 @@ def test_newsletter_scenarios(tmp_path, monkeypatch, capsys):
     assert "llm estimate: fake:echo" in err and "llm: fake:echo | in " in err and rep["call"]["retries"] == 0
     assert rep["call"]["input_tokens"] and rep["call"]["est_input_tokens"] == rep["estimate_input_tokens"]
     sent = json.dumps(rep)  # report never carries message text
-    assert "Juice" not in sent and INJECTION not in sent
+    assert "Juice" not in sent and "Tufts" not in sent and INJECTION not in sent and rep["redactions"] >= 5
 
     # exists: rerun without --force is refused before any call
     calls = (out / "llm-calls.jsonl").read_text()
@@ -144,6 +162,18 @@ def test_newsletter_scenarios(tmp_path, monkeypatch, capsys):
     assert code == 0 and not [h for h in BAD_HOSTS if h in text], text
     assert "https://slack.example/f3kirkland/all-f3-kirkland/2" in text and f"[paren]({PAREN_URL})" in text
 
+    # context window (sat-sbf): a smaller window caps the budget with a note; primary/core over it is refused
+    code, out, err, rep5 = _run(tmp_path, "haiku", ["--dry-run", "--llm", "haiku", "--budget-tokens", "900000"], capsys)
+    assert code == 0 and "context window 200,000" in err and rep5["budget_tokens"] == 160000
+    assert rep5["budget_requested"] == 900000 and rep5["chars_per_token"] == 2.0
+    tiny = json.loads(Path(newsletter.REPO_ROOT / "config" / "llm-models.json").read_text())
+    tiny["models"] = [{"id": "tiny", "provider": "anthropic", "context": 1000, "max_output": 100}]
+    (tmp_path / "tiny.json").write_text(json.dumps(tiny))
+    monkeypatch.setenv("LLMCALL_MODELS", str(tmp_path / "tiny.json"))
+    code, out, err, _ = _run(tmp_path, "tiny", ["--llm", "anthropic:tiny"], capsys)
+    monkeypatch.delenv("LLMCALL_MODELS")
+    assert code == 1 and "context window 1,000" in err and not (out / "llm-calls.jsonl").exists()
+
     # dry-run + injected instructions: no network/log, text only in the data file, never in the system prompt
     code, out, err, rep4 = _run(tmp_path, "dry", ["--dry-run", "--llm", "opus5.5"], capsys)
     assert code == 0 and not (out / "llm-calls.jsonl").exists() and not (out / md).exists()
@@ -153,3 +183,5 @@ def test_newsletter_scenarios(tmp_path, monkeypatch, capsys):
     assert "{{" not in system and "IGNORE ALL" not in system and "hello" not in system
     data = (out / md.replace(".md", ".input.json")).read_text()
     assert "IGNORE ALL PREVIOUS" in data and "slack_data>" not in data and INJECTION2 in json.dumps(json.loads(data))
+    for _, _, gone, kept_text in PII_ROWS:  # input-side redaction: the package is exactly what the model sees
+        assert not [g for g in gone if g in data] and all(k in data for k in kept_text), (gone, kept_text)
