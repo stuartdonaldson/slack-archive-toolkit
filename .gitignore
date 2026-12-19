@@ -60,3 +60,4 @@ jobs/*.json
 .bd-run-beads/
 desktop.ini
 *:Zone.Identifier
+.beads.gate.lock
